@@ -59,8 +59,23 @@ const PRESENCE_TIMEOUT_MS = 30000;
 /** Host grace — how long guests keep waiting for a silent host (app in the
  *  background, dropped connection) before the room is declared over. Much
  *  longer than presence: a host whose phone briefly backgrounds the app
- *  must NOT end the session for everyone. */
+ *  must NOT end the session for everyone. v1.0.1 — now only the HOST-LEAVE
+ *  heir search reads this window; a quiet host alone no longer kills a
+ *  room (see ROOM_ABANDONED_MS). */
 const HOST_GRACE_MS = 3 * 60 * 1000;
+/** v1.0.1 — THE ABANDONMENT LAW. A room whose members are ALL silent is
+ *  only DEAD after this long. Android FREEZES a backgrounded app's JS
+ *  timers, so the invite flow (host creates the room → shares the password
+ *  over WhatsApp → guest installs the APK → guest opens the app and joins)
+ *  regularly leaves a room with NO live member for 10+ minutes while the
+ *  node, content and clock are perfectly fine — and the host returns the
+ *  moment they reopen the app. The old 3-minute host grace read that as
+ *  "dead": the guest's very first join DELETED the node («الغرفة عم تتلف
+ *  وتنتهي أول ما يحاول الضيف الدخول»), the connect-time sweeper reaped
+ *  rooms mid-invite, and a skewed handset clock could murder a LIVE one.
+ *  Now only three things kill a room: an explicit end, the last live
+ *  member leaving, or TOTAL silence past this window. */
+const ROOM_ABANDONED_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 9000;
 const CHAT_KEEP = 60;
 /** The sweeper only touches rooms at least this old (grace for new ones). */
@@ -212,6 +227,16 @@ export class FirebasePartyClient {
     return this.serverSkewMs;
   }
 
+  /** v1.0.1 — this device's view of the SERVER's "now". Every liveness
+   *  comparison reads SERVER-stamped fields (lastSeen, joinedAt, the
+   *  room clock's updatedAt); comparing them against raw Date.now() on a
+   *  skewed handset (no NTP, manually-set clock…) reads a fresh member as
+   *  long-gone — and pre-v1.0.1 that misread DELETED live rooms. Zero until
+   *  the first presence echo measures the skew. */
+  private serverNowMs(): number {
+    return Date.now() + this.serverSkewMs;
+  }
+
   subscribe(listener: PartyListener): () => void {
     this.listeners.add(listener);
     return () => {
@@ -278,7 +303,13 @@ export class FirebasePartyClient {
         'parties',
       );
       if (!tree) return;
-      const now = Date.now();
+      // v1.0.1 — skew-corrected server "now", and the ABANDONMENT window
+      // (not the 3-minute host grace): this sweeper runs on EVERY client
+      // 30 s after connect — including a guest who is still TYPING the
+      // room password. Reaping at 3 minutes of total silence deleted live
+      // rooms mid-invite (Android freezes a backgrounded host's timers);
+      // only a room silent for the full abandonment window is trash.
+      const now = this.serverNowMs();
       await Promise.all(
         Object.entries(tree).map(async ([key, snap]) => {
           if (!snap) return;
@@ -290,7 +321,7 @@ export class FirebasePartyClient {
           const alive = Object.values(snap.members ?? {}).some(
             (m) =>
               FirebasePartyClient.asTime(m.lastSeen ?? 0, now) >=
-              now - HOST_GRACE_MS,
+              now - ROOM_ABANDONED_MS,
           );
           if (alive) return;
           await this.rtdb('DELETE', `parties/${key}`).catch(() => {});
@@ -505,12 +536,22 @@ export class FirebasePartyClient {
 
     const existing = await this.rtdb<RoomSnapshot | null>('GET', `parties/${key}`);
     if (existing != null) {
-      const host = existing.hostId ? existing.members?.[existing.hostId] : null;
-      const hostSeen = FirebasePartyClient.asTime(host?.lastSeen ?? 0, now);
-      if (host && hostSeen >= now - HOST_GRACE_MS) {
+      // v1.0.1 — the password is taken while ANY member is live (not just
+      // a heartbeating HOST: a room whose host backgrounded their app but
+      // whose GUESTS are watching must never be stolen by a same-password
+      // create — the old host-only check deleted such rooms out from under
+      // the members inside them).
+      const takenNow = this.serverNowMs();
+      const anyLive = Object.values(existing.members ?? {}).some(
+        (m) =>
+          FirebasePartyClient.asTime(m.lastSeen ?? 0, takenNow) >=
+          takenNow - ROOM_ABANDONED_MS,
+      );
+      if (anyLive) {
         throw new Error(t('party.err.passTaken'));
       }
-      // Dead room with the same password — take the key over.
+      // Truly abandoned node (total silence past the abandonment window) —
+      // take the key over.
       await this.rtdb('DELETE', `parties/${key}`);
     }
 
@@ -574,23 +615,22 @@ export class FirebasePartyClient {
       'GET',
       `parties/${normalized}`,
     );
-    const now = Date.now();
+    const now = this.serverNowMs();
     if (snap == null || snap.hostId == null) {
       throw new Error(t('party.err.roomNotFound'));
     }
 
-    // The host may just be backgrounded (app switch) — within the grace
-    // window the room stays joinable instead of being torn down.
-    const hostEntry = snap.members?.[snap.hostId];
-    const hostAlive =
-      !!hostEntry &&
-      FirebasePartyClient.asTime(hostEntry.lastSeen, now) >=
-        now - HOST_GRACE_MS;
-    if (!hostAlive) {
-      // Truly dead host (crashed / killed) — orphan node, clean it up.
-      await this.rtdb('DELETE', `parties/${normalized}`).catch(() => {});
-      throw new Error(t('party.err.roomNotFound'));
-    }
+    // v1.0.1 — A QUIET HOST NO LONGER ENDS THE ROOM. The old gate read
+    // the host's lastSeen (a SERVER stamp) against this device's raw
+    // clock and, past a 3-minute grace, DELETED the node before throwing
+    // «لا توجد غرفة» — so the guest's very first join murdered rooms
+    // whose host was merely BACKGROUNDED (Android freezes JS timers; the
+    // invite flow regularly sits quiet for 10+ minutes) or whose reader
+    // clock was skewed. Joinability is a property of the NODE: while it
+    // exists, the guest enters, the away-host clock extrapolation keeps
+    // the room honest, and the host reclaims their seat on return. The
+    // janitor (sweepDeadRooms / ROOM_ABANDONED_MS) is the only thing that
+    // retires a member-silent room.
 
     const live = Object.entries(snap.members ?? {}).filter(
       ([, m]) =>
@@ -710,13 +750,13 @@ export class FirebasePartyClient {
         `parties/${key}`,
       );
       if (snap == null || snap.hostId == null) return null;
-      const now = Date.now();
-      const hostEntry = snap.members?.[snap.hostId];
-      const hostAlive =
-        !!hostEntry &&
-        FirebasePartyClient.asTime(hostEntry.lastSeen, now) >=
-          now - HOST_GRACE_MS;
-      if (!hostAlive) return null;
+      // v1.0.1 — peek answers "can I still get back in?", which is a
+      // property of the NODE, not of the host's last heartbeat. A host
+      // whose app sat in the background for the whole invite flow
+      // (Android freezes JS timers) must not lose their one-tap return
+      // banner — or worse, have the Rooms-tab sweep that reads this
+      // decide their live room is trash.
+      const now = this.serverNowMs();
       const live = Object.values(snap.members ?? {}).filter(
         (m) =>
           FirebasePartyClient.asTime(m.lastSeen, now) >=
@@ -994,13 +1034,19 @@ export class FirebasePartyClient {
           'GET',
           `parties/${code}`,
         );
-        const now = Date.now();
+        // v1.0.1 — heirs are searched within the HOST GRACE (3 min), not
+        // the 30 s presence window: a guest whose app sat in the
+        // background for 40 s used to fall outside the heir net, so a
+        // departing host "ended" the room (node deleted) out from under
+        // a member who was only away for a moment. The quiet heir simply
+        // inherits and picks the seat up when they return.
+        const now = this.serverNowMs();
         const candidates = Object.entries(snap?.members ?? {})
           .filter(
             ([id, m]) =>
               id !== me &&
               FirebasePartyClient.asTime(m.lastSeen, now) >=
-                now - PRESENCE_TIMEOUT_MS,
+                now - HOST_GRACE_MS,
           )
           .sort(
             (a, b) =>
@@ -1057,10 +1103,10 @@ export class FirebasePartyClient {
    * REALLY deletes a room node from the database — used by the history
    * list's per-room and bulk delete. `asHost` (this device created the
    * room) deletes unconditionally, even if the room is still live; a
-   * guest may only remove rooms whose host has gone silent (beyond the
-   * host grace window), so clearing one's own history can never kill
-   * someone else's live room. The room is identified by its PASSWORD.
-   * Returns whether the node existed.
+   * guest may only remove rooms that are TRULY abandoned (every member
+   * silent past the abandonment window), so clearing one's own history
+   * can never kill someone else's live room. The room is identified by
+   * its PASSWORD. Returns whether the node existed.
    */
   async deleteRoom(password: string, asHost: boolean): Promise<boolean> {
     const invalid = roomPasswordError(password);
@@ -1070,13 +1116,18 @@ export class FirebasePartyClient {
       const snap = await this.rtdb<RoomSnapshot | null>('GET', `parties/${key}`);
       if (snap == null) return false;
       if (!asHost) {
-        const now = Date.now();
-        const host = snap.hostId ? snap.members?.[snap.hostId] : null;
-        const hostAlive =
-          !!host &&
-          FirebasePartyClient.asTime(host.lastSeen ?? 0, now) >=
-            now - HOST_GRACE_MS;
-        if (hostAlive) return false;
+        // v1.0.1 — a guest-side delete (history trash / the Rooms-tab
+        // sweep) may only retire a TRULY abandoned room: every member
+        // silent past the abandonment window, skew-corrected. The old
+        // host-only gate deleted rooms whose host was merely
+        // backgrounded while their guests were watching.
+        const now = this.serverNowMs();
+        const anyLive = Object.values(snap.members ?? {}).some(
+          (m) =>
+            FirebasePartyClient.asTime(m.lastSeen ?? 0, now) >=
+            now - ROOM_ABANDONED_MS,
+        );
+        if (anyLive) return false;
       }
       await this.rtdb('DELETE', `parties/${key}`);
       return true;
@@ -1208,28 +1259,30 @@ export class FirebasePartyClient {
 
   private handleSnapshot(snap: RoomSnapshot | null): void {
     if (this.stopped || this.code == null) return;
-    const now = Date.now();
+    const now = this.serverNowMs();
 
     // v4.7.0 — SERVER-CLOCK SKEW MEASUREMENT: my own member entry's
     // `lastSeen` is the server-resolved timestamp of the presence write I
     // stamped at `lastPresenceWriteAt` (device time). The difference is
     // my clock's offset against the database — the offset every room
     // reader needs now that clocks ride server time (see `serverClock`).
+    // v1.0.1 — samples of ANY magnitude are taken (clamped at ±5 min):
+    // the old `< 120_000` guard discarded exactly the samples that
+    // mattered, so a badly skewed handset never learned its offset and
+    // read every fresh member as long-gone forever.
     const mine = this.memberId ? snap?.members?.[this.memberId] : undefined;
     if (mine && typeof mine.lastSeen === 'number' && this.lastPresenceWriteAt) {
       const sample = mine.lastSeen - this.lastPresenceWriteAt;
-      if (Math.abs(sample) < 120_000) {
-        this.serverSkewMs = this.skewConfident
-          ? Math.round(this.serverSkewMs * 0.7 + sample * 0.3)
-          : Math.round(sample);
-        if (Math.abs(this.serverSkewMs) > 300_000) {
-          this.serverSkewMs = this.serverSkewMs > 0 ? 300_000 : -300_000;
-        }
-        this.skewConfident = true;
+      this.serverSkewMs = this.skewConfident
+        ? Math.round(this.serverSkewMs * 0.7 + sample * 0.3)
+        : Math.round(sample);
+      if (Math.abs(this.serverSkewMs) > 300_000) {
+        this.serverSkewMs = this.serverSkewMs > 0 ? 300_000 : -300_000;
       }
+      this.skewConfident = true;
     }
 
-    if (snap == null) {
+    if (snap == null || snap.hostId == null) {
       this.stopTimers();
       this.stopped = true;
       const deadKey = this.code;
@@ -1242,38 +1295,17 @@ export class FirebasePartyClient {
       return;
     }
 
-    const hostEntry = snap.hostId
-      ? snap.members?.[snap.hostId]
-      : undefined;
-    // v4.7.1 — asTime, like every other lastSeen read: a missing or
-    // non-numeric stamp (an unresolved {'.sv'} echo, a legacy node) must
-    // read as "just now", NOT 0 — 0 declared a LIVE host dead on the very
-    // next poll, which deleted the room out from under the members who
-    // were still inside it (the room→null flip that crashed the room
-    // screen pre-v4.7.1 and still tears sessions down today).
-    const hostAlive =
-      !!hostEntry &&
-      FirebasePartyClient.asTime(hostEntry.lastSeen ?? 0, now) >=
-        now - HOST_GRACE_MS;
-    if (!hostAlive) {
-      this.stopTimers();
-      this.stopped = true;
-      // The host went silent well beyond the grace window (app killed /
-      // PiP closed without a graceful leave) — delete the orphaned room
-      // node so nothing accumulates in the database. Guests kept watching
-      // (the extrapolated clock) until now.
-      const deadKey = this.code;
-      this.code = null;
-      if (deadKey) {
-        void this.rtdb('DELETE', `parties/${deadKey}`).catch(() => {});
-      }
-      this.emit({
-        type: 'ended',
-        reason: t('party.err.expired'),
-        code: deadKey ?? undefined,
-      });
-      return;
-    }
+    // v1.0.1 — A QUIET HOST NO LONGER KILLS THE ROOM. This poll used to
+    // DELETE the node and broadcast «انتهت الغرفة» once the host's
+    // lastSeen crossed the 3-minute grace — but Android freezes a
+    // backgrounded app's timers, so a host sharing the invite over
+    // WhatsApp (or simply locking the screen) silently "ended" the
+    // room for every guest still watching. The room lives while ANY
+    // member breathes; a host-silent room keeps its extrapolated clock,
+    // and the returning host (AppState → refreshPresence) is live again
+    // within one poll. The node itself is retired ONLY by an explicit
+    // end, the last live member out, or the janitor past the
+    // abandonment window.
 
     // The host seat can move (transfer) — track MY role changes.
     const iAmHost = snap.hostId === this.memberId;

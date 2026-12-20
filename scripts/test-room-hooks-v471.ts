@@ -101,14 +101,31 @@ expect(
 // And it is still used by the chat list (the move must not orphan it).
 expect('chat list still renders through it', room.includes('renderItem={renderChatLine}'), true);
 
-/* ------------------------------------------- 3. HOST-ALIVE READS asTime() */
+/* ------------------------------ 3. LIVENESS READS (v1.0.1 supersession) */
 
-console.log('\n--- 3. HOST-ALIVE READS lastSeen THROUGH asTime (client) ---');
+console.log('\n--- 3. LIVENESS NEVER KILLS A QUIET-HOST ROOM (client) ---');
 
-const hostAliveBlock = /const hostAlive =\s*\n?\s*!!hostEntry &&\s*\n?\s*FirebasePartyClient\.asTime\(hostEntry\.lastSeen \?\? 0, now\) >=\s*\n?\s*now - HOST_GRACE_MS;/;
+// v4.7.1 pinned `asTime` inside a HOST-ALIVE check in handleSnapshot
+// (a missing stamp read as "just now", not 0). v1.0.1 removed that
+// entire gate — a quiet host no longer kills a room at all (Android
+// freezes a backgrounded host's timers; the invite flow sits quiet for
+// 10+ minutes while the room is fine). The stronger law is pinned here:
+// handleSnapshot never deletes the room, and every remaining liveness
+// read still goes through asTime so a missing stamp is "just now".
+const snapshotBody = (() => {
+  const a = client.indexOf('private handleSnapshot(');
+  const b = client.indexOf('private maxChatAt(', a);
+  return a >= 0 && b > a ? client.slice(a, b) : '';
+})();
 expect(
-  'handleSnapshot host-alive uses asTime (missing stamp ≠ dead host)',
-  hostAliveBlock.test(client),
+  'handleSnapshot NEVER deletes the room on a quiet host (v1.0.1)',
+  snapshotBody !== '' && !snapshotBody.includes("'DELETE'"),
+  true,
+);
+expect(
+  'every remaining liveness read goes through asTime (missing stamp ≠ dead member)',
+  /asTime\(m\.lastSeen \?\? 0, now\)/.test(client) &&
+    /asTime\(m\.lastSeen, now\)/.test(client),
   true,
 );
 
