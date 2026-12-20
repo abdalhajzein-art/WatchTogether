@@ -271,14 +271,23 @@ jobs:
           if [ ! -s "$NOTES_FILE" ]; then
             echo "WatchTogether ${VERSION}. See CHANGELOG.md for details." > "$NOTES_FILE"
           fi
-          # Exactly THREE APK assets per release (arm64 / v7 / universal,
-          # versioned names). The smart download page (GitHub Pages) resolves
-          # these live via the GitHub API, so no duplicated no-version
-          # copies are needed anymore.
+          # Exactly SIX APK assets per release: the three versioned APKs
+          # (arm64 / v7 / universal) PLUS three no-version sibling copies
+          # (WatchTogether-arm64-v8a.apk, …). The smart download page links
+          # to releases/latest/download/<sibling>.apk — a STATIC URL that
+          # needs no GitHub API call, because the API lane (60 req/h per
+          # shared CGNAT IP, unauthenticated) was failing real visitors and
+          # dumping them on the release page to pick an APK by hand.
+          cp "dist/WatchTogether-${VERSION}-arm64-v8a.apk" "dist/WatchTogether-arm64-v8a.apk"
+          cp "dist/WatchTogether-${VERSION}-armeabi-v7a.apk" "dist/WatchTogether-armeabi-v7a.apk"
+          cp "dist/WatchTogether-${VERSION}-universal.apk" "dist/WatchTogether-universal.apk"
           gh release create "v${VERSION}" \
             dist/WatchTogether-"${VERSION}"-arm64-v8a.apk \
             dist/WatchTogether-"${VERSION}"-armeabi-v7a.apk \
             dist/WatchTogether-"${VERSION}"-universal.apk \
+            dist/WatchTogether-arm64-v8a.apk \
+            dist/WatchTogether-armeabi-v7a.apk \
+            dist/WatchTogether-universal.apk \
             --title "WatchTogether ${VERSION}" \
             --notes-file "$NOTES_FILE" \
             --target "${{ github.sha }}"

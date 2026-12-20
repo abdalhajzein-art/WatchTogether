@@ -71,6 +71,7 @@
         <a class="opt" id="optArm64" href="#"><b>arm64-v8a</b><span class="tag">هواتف حديثة 64-bit</span></a>
         <a class="opt" id="optV7" href="#"><b>armeabi-v7a</b><span class="tag">هواتف أقدم 32-bit</span></a>
         <a class="opt" id="optUniv" href="#"><b>universal</b><span class="tag">يعمل على أي جهاز — أكبر حجماً</span></a>
+        <a class="opt" id="optAll" href="https://github.com/abdalhajzein-art/WatchTogether/releases/latest"><b>صفحة الإصدارات</b><span class="tag">احتياط — كل ملفات GitHub</span></a>
       </div>
     </details>
   </div>
@@ -89,11 +90,6 @@
 <script>
 // ==== ABI detection + asset resolution =======================================
 const RELEASE_API = 'https://api.github.com/repos/abdalhajzein-art/WatchTogether/releases/latest';
-// APK descriptor per ABI. `file` is only a FALLBACK URL (used if the API
-// call fails); the real asset URLs + exact sizes are resolved live from
-// the latest release's assets (names are versioned, e.g.
-// WatchTogether-x.y.z-arm64-v8a.apk — resolved via API, so no duplicated
-// no-version copies are needed in the release anymore).
 const RELEASES_PAGE = 'https://github.com/abdalhajzein-art/WatchTogether/releases/latest';
 const APK = {
   'arm64-v8a': { label: 'نسخة 64-bit الحديثة' },
@@ -102,11 +98,28 @@ const APK = {
 };
 
 /**
- * Fetch the latest release's assets and build a live
- * abi → {url, size} map. Every per-ABI asset is matched by its
- * versioned filename (contains the ABI token, ends with .apk).
- * Returns {} on network/API failure — callers then fall back to the
- * release page itself (the human-friendly list of APKs).
+ * PRIMARY download path — a STATIC per-ABI URL, zero API calls.
+ * GitHub's releases/latest/download/<name> endpoint resolves the latest
+ * release server-side and redirects straight to the asset with that
+ * exact name; the release workflow attaches these no-version sibling
+ * copies (WatchTogether-arm64-v8a.apk, …) alongside the versioned ones.
+ *
+ * Why: the old page built its button from the GitHub API, and whenever
+ * that call failed — most often the unauthenticated 60-req/hour quota
+ * shared per carrier CGNAT IP — the visitor was dumped on the GitHub
+ * release page to pick an APK by hand (a real field report). This
+ * endpoint is served by github.com itself, so it works exactly wherever
+ * the release page loads.
+ */
+const staticApkUrl = (abi) =>
+  `https://github.com/abdalhajzein-art/WatchTogether/releases/latest/download/WatchTogether-${abi}.apk`;
+
+/**
+ * OPTIONAL size hint only — the download itself no longer depends on
+ * this call. Fetches the latest release's assets and builds a live
+ * abi → {url, size} map, matched by filename (ABI token + .apk).
+ * Returns {} on network/API failure; callers then simply hide the size
+ * labels while the static download links keep working.
  */
 const resolveAssets = async () => {
   const out = {};
@@ -123,7 +136,7 @@ const resolveAssets = async () => {
         }
       }
     }
-  } catch { /* offline/rate-limited → fall back to release page */ }
+  } catch { /* offline/rate-limited → size hint skipped, static links unaffected */ }
   return out;
 };
 
@@ -157,15 +170,20 @@ const detectAbi = async (nav = navigator) => {
 
 // ==== Page wiring ===========================================================
 (async () => {
-  const [abi, assets] = await Promise.all([detectAbi(), resolveAssets()]);
+  // ABI detection is purely local (UA-CH / UA sniffing — no network).
+  const abi = await detectAbi();
   const pick = APK[abi];
-  const live = assets[abi]; // undefined when the API call failed
-  // API failure → point at the release page (lists all APKs); the
-  // detected-ABI label above still tells the user WHICH one to take.
-  const href = live ? live.url : RELEASES_PAGE;
-  const size = live
-    ? `≈ ${(live.size / 1024 / 1024).toFixed(1)} MB`
-    : '';
+  // The static link needs ZERO network round-trips before the download
+  // itself — a failing/rate-limited GitHub API can no longer degrade the
+  // page into "go pick the APK manually on GitHub".
+  const href = staticApkUrl(abi);
+  // Best-effort size hint from the API; cosmetic enhancement only.
+  let size = '';
+  try {
+    const assets = await resolveAssets();
+    const live = assets[abi];
+    if (live) size = `≈ ${(live.size / 1024 / 1024).toFixed(1)} MB`;
+  } catch { /* size hint is cosmetic — the static links are already set */ }
   document.getElementById('spin').classList.add('hidden');
   document.getElementById('abiText').textContent =
     abi === 'universal' ? 'مُكتشف: جهاز غير معروف' : `مُكتشف: ${abi}`;
@@ -180,12 +198,13 @@ const detectAbi = async (nav = navigator) => {
   const btn = document.getElementById('mainBtn');
   btn.href = href;
   document.getElementById('sizeNote').textContent =
-    size ? `${pick.label} — ${size}`
-    : 'تعذّر جلب رابط الملف المباشر — ستُفتح صفحة الإصدار، اختر الملف المطابق لجهازك من قائمتها.';
+    size ? `${pick.label} — ${size}` : `${pick.label} — تنزيل مباشر`;
   document.getElementById('mainCard').classList.remove('hidden');
 
+  // Manual chooser — the same static, API-free links per ABI, plus a
+  // last-resort link to the GitHub releases page.
   const setOpt = (id, key) => {
-    document.getElementById(id).href = assets[key] ? assets[key].url : RELEASES_PAGE;
+    document.getElementById(id).href = staticApkUrl(key);
   };
   setOpt('optArm64', 'arm64-v8a');
   setOpt('optV7', 'armeabi-v7a');
