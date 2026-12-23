@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
@@ -51,7 +51,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Focusable } from '@/src/components/Focusable';
 import { PlayerCore, type EngineQualityOption, type EngineServerGroup } from '@/src/components/player/PlayerCore';
 import { RoomContentPicker } from '@/src/components/party/RoomContentPicker';
-import { useWatchParty } from '@/src/hooks/useWatchParty';
+import { usePartyChat, useWatchParty } from '@/src/hooks/useWatchParty';
 import { TMDBService } from '@/src/services/TMDBService';
 import { resolveAllLinks, linkId as engineLinkIdOf } from '@/src/providers/registry';
 import { probeFirstHealthy } from '@/src/providers/linkHealth';
@@ -103,6 +103,14 @@ const memberCountLabel = (n: number): string =>
   n === 1 ? t('room.online1') : n === 2 ? t('room.online2') : t('room.onlineN', { n });
 
 /**
+ * The embedded player is a 3k-line component. A chat line or a keystroke
+ * re-renders RoomScreen, but the player's props did not change — memoize
+ * it so typing/chatting never re-renders the video surface (the reported
+ * "chat makes the room heavy" lag).
+ */
+const MemoPlayerCore = memo(PlayerCore);
+
+/**
  * The vertical watch-party room: player on top, chat below — the room's
  * home. The player IS the full PlayerCore (same tools as the standalone
  * fullscreen player: quality, speed, aspect, subtitles, PiP, episodes),
@@ -122,7 +130,6 @@ export const RoomScreen = ({
     enabled,
     room,
     role,
-    chat,
     displayName,
     setDisplayName,
     send: sendParty,
@@ -140,6 +147,9 @@ export const RoomScreen = ({
     getServerSkewMs,
     error: partyError,
   } = useWatchParty();
+  // Chat is its own context: a new line must re-render the chat list, not the
+  // 3k-line PlayerCore sitting above it (the old "heavy chat" lag).
+  const chat = usePartyChat();
 
   const roomNameParam = route.params?.roomName?.trim();
   const roomPasswordParam = route.params?.roomPassword?.trim();
@@ -231,10 +241,16 @@ export const RoomScreen = ({
   // Position to hand to the next PlayerCore mount (link failover or
   // content change) so playback continues instead of restarting.
   const resumeRef = useRef(0);
+  // Generation counter for async resolution. A content switch must be able
+  // to invalidate an older TMDB/resolver await still in flight — otherwise
+  // the old movie's item/links could land on the new room and park the guest
+  // on a dead source until they left and rejoined (the reported bug).
+  const contentGenRef = useRef(0);
 
   // ---------------------------------------------------------------- content
 
   const resetPlayback = useCallback(() => {
+    contentGenRef.current += 1;
     resolvedRef.current = false;
     setSourceTracked(null);
     setNoSource(false);
@@ -441,19 +457,33 @@ export const RoomScreen = ({
         return;
       }
       resetPlayback();
+      // Drop the OLD item before the async TMDB fetch: the engine-resolve
+      // effect runs the moment `source` clears, and while it waited it used
+      // to resolve the previous title against the new room content — the
+      // guest then kept the dead old stream until they left and rejoined.
+      setItem(null);
+      const gen = contentGenRef.current;
       try {
         const media = await mediaItemFromPartyContent(next);
+        // A newer content/episode switch landed while this fetch was out —
+        // its result must not clobber the new room.
+        if (gen !== contentGenRef.current) return;
         setItem(media);
         if (next.mediaType === 'tv') {
           TMDBService.getTVExternalIds(next.tmdbId)
-            .then((res) => setImdbId(res.imdb_id ?? null))
+            .then((res) => {
+              if (gen === contentGenRef.current) setImdbId(res.imdb_id ?? null);
+            })
             .catch(() => {});
         } else {
           TMDBService.getMovieExternalIds(next.tmdbId)
-            .then((res) => setImdbId(res.imdb_id ?? null))
+            .then((res) => {
+              if (gen === contentGenRef.current) setImdbId(res.imdb_id ?? null);
+            })
             .catch(() => {});
         }
       } catch {
+        if (gen !== contentGenRef.current) return;
         setNoSource(true);
       }
     },
@@ -472,8 +502,19 @@ export const RoomScreen = ({
    * the ONLY continuously synced playback state.
    */
   const hostYoutubeUri =
-    role === 'guest' && isYoutubeIdentityUri(room?.source?.uri)
-      ? room?.source?.uri ?? null
+    role === 'guest' &&
+    isYoutubeIdentityUri(room?.source?.uri) &&
+    isYoutubePartyContent(content)
+      ? (() => {
+          // The host's `source` can arrive AFTER a newer content message (the
+          // poll is eventually consistent). Only adopt an identity that
+          // belongs to THIS content — a stale previous-video URI must never
+          // yank the guest back to the old upload ("تعذر التشغيل" until
+          // they left and rejoined).
+          const expected = youtubeSourceUriFromContent(content);
+          const uri = room?.source?.uri;
+          return expected && uri === expected ? uri : null;
+        })()
       : null;
   // Adopt ONCE per (content, host upload). A later manual pick or failover
   // must not be yanked back to the host's upload forever.
@@ -522,8 +563,12 @@ export const RoomScreen = ({
    * position is carried — a live broadcast rejoins at the live edge.
    */
   const hostLiveUri =
-    role === 'guest' && isLiveIdentityUri(room?.source?.uri)
-      ? room?.source?.uri ?? null
+    role === 'guest' && isChannelPartyContent(content)
+      ? (() => {
+          const expected = liveSourceUriFromContent(content);
+          const uri = room?.source?.uri;
+          return expected && uri === expected ? uri : null;
+        })()
       : null;
   const adoptedHostLiveKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -585,6 +630,7 @@ export const RoomScreen = ({
       }
       youtubeRescueDoneRef.current = true;
       youtubeRescueActiveRef.current = true;
+      const gen = contentGenRef.current;
       const meta: TmdbMeta = {
         tmdbId: item.id,
         imdbId,
@@ -605,6 +651,9 @@ export const RoomScreen = ({
         .catch(() => null)
         .then(() => {
           youtubeRescueActiveRef.current = false;
+          // The room moved to another title while this search ran — do not
+          // land the old rescue links on the new content.
+          if (gen !== contentGenRef.current) return;
           const rescued = rescuedLinksRef.current;
           if (!rescued.length) {
             setNoSource(true);
@@ -640,6 +689,7 @@ export const RoomScreen = ({
   );
 
   const retryResolution = useCallback(() => {
+    contentGenRef.current += 1;
     resolvedRef.current = false;
     setSourceTracked(null);
     setNoSource(false);
@@ -912,15 +962,47 @@ export const RoomScreen = ({
   // declared here, above every conditional return, keeping the count
   // stable across all branches (it has no deps, so nothing else moves).
   const renderChatLine = useCallback(
-    ({ item: line }: { item: (typeof chat)[number] }) => (
-      <Text size="sm" className="mb-1.5 text-foreground" style={styles.chatLine}>
-        <Text size="sm" bold className="text-primary">
-          {line.from}
-        </Text>{' '}
-        {line.text}
-      </Text>
-    ),
-    [],
+    ({ item: line }: { item: (typeof chat)[number] }) => {
+      const mine = line.from === displayName;
+      const time = line.at
+        ? new Date(line.at).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : null;
+      return (
+        <VStack
+          className={`mb-2 max-w-[86%] rounded-2xl border px-3 py-2 ${
+            mine
+              ? 'self-end border-primary/30 bg-primary/15'
+              : 'self-start border-border bg-background/60'
+          }`}
+        >
+          <HStack space="xs" className="items-center">
+            <Text
+              size="xs"
+              bold
+              className={mine ? 'text-primary' : 'text-muted-foreground'}
+            >
+              {line.from}
+            </Text>
+            {time ? (
+              <Text size="2xs" className="text-muted-foreground">
+                {time}
+              </Text>
+            ) : null}
+          </HStack>
+          <Text
+            size="md"
+            className={mine ? 'text-primary-foreground' : 'text-foreground'}
+            style={styles.chatText}
+          >
+            {line.text}
+          </Text>
+        </VStack>
+      );
+    },
+    [displayName],
   );
 
   // KEYBOARD-AWARE CHAT ZONE (Android 15 edge-to-edge). Under edge-to-edge
@@ -1017,16 +1099,21 @@ export const RoomScreen = ({
     // left open behind a native Modal stays visible after the modal
     // closes (the reported "keyboard open when it shouldn't be").
     Keyboard.dismiss();
-    if (role === 'host') sendParty({ type: 'browse' });
+    // A guest the host GRANTED control may pick too (the permission is
+    // the same one that lets them play/pause/seek); everyone else only
+    // gets the read-only room, so no browse state is broadcast.
+    if (role === 'host' || canControl) sendParty({ type: 'browse' });
     setPickerOpen(true);
-  }, [role, sendParty]);
+  }, [role, canControl, sendParty]);
 
   const onPickContent = useCallback(
     (next: PartyContent) => {
       setPickerOpen(false);
-      if (role === 'host') sendParty({ type: 'content', content: next });
+      if (role === 'host' || canControl) {
+        sendParty({ type: 'content', content: next });
+      }
     },
-    [role, sendParty],
+    [role, canControl, sendParty],
   );
 
   const onShare = useCallback(async () => {
@@ -1580,7 +1667,7 @@ export const RoomScreen = ({
           style={fullscreen ? undefined : styles.playerBox}
         >
           {source && item ? (
-            <PlayerCore
+            <MemoPlayerCore
               // PlayerCore freezes its media source at mount (native sidecar
               // swaps go through setSource). A room source switch — including
               // adopting the host's YouTube videoId — MUST remount it.
@@ -1603,7 +1690,9 @@ export const RoomScreen = ({
               onLeaveParty={handleLeave}
               onPipDismissalExit={handlePipDismissalExit}
               onSelectEpisode={
-                type === 'tv' && role === 'host' ? handleSelectEpisode : undefined
+                type === 'tv' && (role === 'host' || canControl)
+                  ? handleSelectEpisode
+                  : undefined
               }
               engineQualities={engineQualities}
               engineServers={engineServers}
@@ -1640,7 +1729,7 @@ export const RoomScreen = ({
                     {tt('room.retry')}
                   </Text>
                 </Focusable>
-                {role === 'host' && (
+                {(role === 'host' || canControl) && (
                   <Focusable
                     onPress={openPicker}
                     className="rounded-md border border-border px-4 py-2"
@@ -1654,21 +1743,25 @@ export const RoomScreen = ({
           ) : lobby ? (
             <VStack className="flex-1 items-center justify-center px-6">
               <Focusable
-                onPress={role === 'host' ? openPicker : undefined}
+                onPress={role === 'host' || canControl ? openPicker : undefined}
                 className="mb-3 rounded-full bg-background/60 p-5"
                 focusedClassName={TV_FOCUS_BORDER_CLASSNAME}
               >
                 <Icon
-                  as={role === 'host' ? Clapperboard : VideoIcon}
+                  as={role === 'host' || canControl ? Clapperboard : VideoIcon}
                   size="xl"
-                  className={role === 'host' ? 'text-foreground' : 'text-muted-foreground'}
+                  className={
+                    role === 'host' || canControl
+                      ? 'text-foreground'
+                      : 'text-muted-foreground'
+                  }
                 />
               </Focusable>
               <Text bold size="lg" className="text-foreground">
                 {tt('room.noVideo')}
               </Text>
               <Text size="sm" className="mt-1 text-center text-muted-foreground">
-                {role === 'host'
+                {role === 'host' || canControl
                   ? tt('room.hostPickHint')
                   : tt('room.guestPickHint')}
               </Text>
@@ -1724,7 +1817,7 @@ export const RoomScreen = ({
               </Text>
             )}
           </VStack>
-          {role === 'host' && (
+          {(role === 'host' || canControl) && (
             <Focusable
               onPress={openPicker}
               className="rounded-md border border-border px-3 py-1"
@@ -1798,7 +1891,9 @@ export const RoomScreen = ({
             <FlatList
               inverted
               data={chatData}
-              keyExtractor={(_, i) => `chat-${i}`}
+              keyExtractor={(line) =>
+                `${line.at ?? 0}-${line.from}-${line.text}`
+              }
               renderItem={renderChatLine}
               // First tap with the keyboard open goes THROUGH to the
               // element instead of only dismissing the keyboard — without
@@ -1829,32 +1924,28 @@ export const RoomScreen = ({
               <Icon as={Smile} size="sm" className="text-muted-foreground" />
             </Focusable>
             <Box className="min-w-0 flex-1">
-              <Input className="rounded-full">
+              <Input className="rounded-2xl border border-border bg-background/60">
                 <InputField
                   value={draft}
                   onChangeText={setDraft}
                   placeholder={tt('room.chatPlaceholder')}
                   placeholderTextColor="#8c8c8c"
                   maxLength={200}
-                  // TRUE enter key, no "Done" action button: a MULTILINE
-                  // input on Android keeps IME_FLAG_NO_ENTER_ACTION (RN
-                  // 0.86 ReactEditText only strips it for multiline inputs
-                  // WITH a submitBehavior), so the keyboard shows a plain
-                  // ↵ key instead of the Done/Go action. With
-                  // `submitBehavior="newline"` the ↵ inserts newlines
-                  // (multiline feel); sending stays on the Send button.
-                  multiline
-                  textAlignVertical="top"
-                  submitBehavior="newline"
+                  style={styles.chatInput}
+                  // Single-line composer: a growing multiline field made the
+                  // composer row jump while the keyboard was up (the reported
+                  // "keyboard and message box misalign" confusion). Enter sends.
+                  returnKeyType="send"
+                  onSubmitEditing={() => sendDraft()}
                 />
               </Input>
             </Box>
             <Focusable
               onPress={sendDraft}
-              className="rounded-full bg-foreground p-2.5"
+              className="rounded-full bg-primary p-2.5"
               focusedClassName={TV_FOCUS_BORDER_CLASSNAME}
             >
-              <Icon as={Send} size="sm" className="text-background" />
+              <Icon as={Send} size="sm" className="text-primary-foreground" />
             </Focusable>
           </HStack>
         </VStack>
@@ -2091,8 +2182,13 @@ const styles = StyleSheet.create({
   playerBox: {
     aspectRatio: 16 / 9,
   },
-  chatLine: {
+  chatText: {
     textAlign: 'right',
+  },
+  chatInput: {
+    minHeight: 44,
+    maxHeight: 44,
+    fontSize: 15,
   },
   /** Fullscreen upper block: the wrappers become plain flex containers
    *  (no animated height) so the player box inside can grow to flex-1

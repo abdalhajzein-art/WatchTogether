@@ -15,6 +15,8 @@ interface VerticalSliderProps {
   value: number;
   onChange: (value: number) => void;
   icon: typeof Sun;
+  /** Compact mode for the embedded room player: a shorter track. */
+  compact?: boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export const VerticalSlider = ({
   value,
   onChange,
   icon,
+  compact = false,
 }: VerticalSliderProps) => {
   const [height, setHeight] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -98,13 +101,17 @@ export const VerticalSlider = ({
 
   return (
     <VStack space="sm" className="items-center">
-      <Icon as={icon} size="md" className="text-foreground" />
+      <Icon as={icon} size={compact ? 'sm' : 'md'} className="text-foreground" />
       <View
         ref={trackRef}
         {...panResponder.panHandlers}
         onLayout={onLayout}
-        hitSlop={{ left: 16, right: 16 }}
-        style={{ height: 140, width: 28, justifyContent: 'center' }}
+        hitSlop={{ left: compact ? 10 : 16, right: compact ? 10 : 16 }}
+        style={{
+          height: compact ? 64 : 140,
+          width: compact ? 20 : 28,
+          justifyContent: 'center',
+        }}
         collapsable={false}
       >
         <Box className="h-full w-1 self-center rounded-full bg-muted-foreground/40">

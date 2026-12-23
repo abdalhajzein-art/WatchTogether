@@ -843,7 +843,9 @@ export class FirebasePartyClient {
         return;
       }
       case 'episode': {
-        if (!this.isHost) return;
+        // A guest the host granted control may switch episodes too; the
+        // host's screen follows the room's content like every other member.
+        if (!this.isHost && this.lastMyControl !== true) return;
         await this.patchRoom({
           [`content/season`]: msg.season,
           [`content/episode`]: msg.episode,
@@ -872,7 +874,7 @@ export class FirebasePartyClient {
         return;
       }
       case 'browse': {
-        if (!this.isHost) return;
+        if (!this.isHost && this.lastMyControl !== true) return;
         await this.patchRoom({
           source: null,
           subtitles: null,
@@ -881,7 +883,7 @@ export class FirebasePartyClient {
         return;
       }
       case 'content': {
-        if (!this.isHost) return;
+        if (!this.isHost && this.lastMyControl !== true) return;
         await this.patchRoom({
           content: msg.content,
           source: null,

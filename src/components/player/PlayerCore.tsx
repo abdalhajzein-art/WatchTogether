@@ -68,7 +68,6 @@ import {
   isPartyStreamUri,
   partySourceKind,
   predictedHostTime,
-  type PartyChatLine,
 } from '@/src/party/protocol';
 import {
   UP_NEXT_LEAD_SECONDS,
@@ -378,7 +377,6 @@ export const PlayerCore = ({
     role: partyRole,
     room: partyRoom,
     memberId: partyMemberId,
-    chat: partyChat,
     displayName: partyDisplayName,
     send: sendParty,
     subscribe: subscribeParty,
@@ -401,8 +399,6 @@ export const PlayerCore = ({
   const [partyOpen, setPartyOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
-  const [chatToast, setChatToast] = useState<PartyChatLine | null>(null);
-  const prevChatLen = useRef(0);
   const [partyIntroOpen, setPartyIntroOpen] = useState(false);
   const [partyLobbyOpen, setPartyLobbyOpen] = useState(false);
   const waitingForGuestsRef = useRef(false);
@@ -2729,24 +2725,6 @@ export const PlayerCore = ({
     [partyRole, sendParty],
   );
 
-  useEffect(() => {
-    if (chatOpen) {
-      setChatToast(null);
-      prevChatLen.current = partyChat.length;
-      return;
-    }
-    if (partyChat.length <= prevChatLen.current) {
-      prevChatLen.current = partyChat.length;
-      return;
-    }
-    prevChatLen.current = partyChat.length;
-    const line = partyChat[partyChat.length - 1];
-    if (!line) return;
-    setChatToast(line);
-    const id = setTimeout(() => setChatToast(null), 4000);
-    return () => clearTimeout(id);
-  }, [partyChat, chatOpen]);
-
   const enqueueReaction = useCallback((from: string, emoji: string) => {
     if (!isPartyReaction(emoji)) return;
     setReactions((prev) => appendFloatingReaction(prev, { from, emoji }));
@@ -3198,11 +3176,8 @@ export const PlayerCore = ({
           toast would just duplicate the latest line over the video. */}
       {partyRoom && partyRole && !pipActive && !compact && (
         <PlayerChatToast
-          line={
-            joinNotice
-              ? { from: joinNotice, text: 'joined' }
-              : chatToast
-          }
+          joinNotice={joinNotice}
+          paused={chatOpen}
           onOpen={() => setChatOpen(true)}
         />
       )}
@@ -3231,7 +3206,7 @@ export const PlayerCore = ({
           />
           <PlayerChatDrawer
             visible={chatOpen}
-            chat={partyChat}
+            displayName={partyDisplayName}
             onSend={(text) => sendParty({ type: 'chat', text })}
             onClose={() => setChatOpen(false)}
           />

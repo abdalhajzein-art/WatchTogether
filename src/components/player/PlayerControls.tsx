@@ -423,18 +423,19 @@ export const PlayerControls = ({
         </Box>
       )}
 
-      {!compact && (
-        <Box
-          className="absolute bottom-30 right-12 z-10"
-          pointerEvents="box-none"
-        >
-          <VerticalSlider
-            value={volume}
-            onChange={onVolumeChange}
-            icon={Volume2}
-          />
-        </Box>
-      )}
+      <Box
+        className={`absolute z-10 ${
+          compact ? 'bottom-12 right-1' : 'bottom-30 right-12'
+        }`}
+        pointerEvents="box-none"
+      >
+        <VerticalSlider
+          value={volume}
+          onChange={onVolumeChange}
+          icon={Volume2}
+          compact={compact}
+        />
+      </Box>
 
       {isLive ? null : timeRef ? (
         <ProgressTicker

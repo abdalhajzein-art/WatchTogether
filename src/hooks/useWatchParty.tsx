@@ -50,7 +50,6 @@ interface WatchPartyContextValue {
   error: string | null;
   displayName: string;
   setDisplayName: (next: string) => Promise<string>;
-  chat: PartyChatLine[];
   joinNotice: string | null;
   /** Host-hands-off / control-grant toasts ("أصبحت مضيف الغرفة"…). */
   hostNotice: string | null;
@@ -131,7 +130,6 @@ const WatchPartyContext = createContext<WatchPartyContextValue>({
   error: null,
   displayName: 'WatchTogether user',
   setDisplayName: async () => 'WatchTogether user',
-  chat: [],
   joinNotice: null,
   hostNotice: null,
   getRoomClock: () => null,
@@ -152,6 +150,19 @@ const WatchPartyContext = createContext<WatchPartyContextValue>({
   send: () => {},
   subscribe: () => () => {},
 });
+
+/**
+ * Chat lives in its OWN context, deliberately OUTSIDE the main watch-party
+ * value. Every incoming message used to flip the main context object and
+ * re-render every consumer — including the 3k-line PlayerCore, which only
+ * needs chat for its toast/drawer — so the room UI stuttered on every line.
+ * Now only the chat surfaces subscribe to this context; the player, the
+ * room header and the session bar no longer re-render per message.
+ */
+const PartyChatContext = createContext<PartyChatLine[]>([]);
+
+/** Latest chat lines for THIS room (oldest → newest). */
+export const usePartyChat = () => useContext(PartyChatContext);
 
 export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) => {
   const enabled = WATCH_PARTY_CONFIG.enabled;
@@ -580,7 +591,6 @@ export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) 
       error,
       displayName,
       setDisplayName,
-      chat,
       joinNotice,
       hostNotice,
       getRoomClock,
@@ -606,7 +616,6 @@ export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) 
       error,
       displayName,
       setDisplayName,
-      chat,
       joinNotice,
       hostNotice,
       getRoomClock,
@@ -626,9 +635,11 @@ export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) 
   );
 
   return (
-    <WatchPartyContext.Provider value={value}>
-      {children}
-    </WatchPartyContext.Provider>
+    <PartyChatContext.Provider value={chat}>
+      <WatchPartyContext.Provider value={value}>
+        {children}
+      </WatchPartyContext.Provider>
+    </PartyChatContext.Provider>
   );
 };
 

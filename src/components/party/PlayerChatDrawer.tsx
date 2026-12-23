@@ -9,28 +9,30 @@ import {
 import { X } from 'lucide-react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
+import { VStack } from '@/components/ui/vstack';
 import { Heading } from '@/components/ui/heading';
 import { Text } from '@/components/ui/text';
 import { Icon } from '@/components/ui/icon';
 import { Input, InputField } from '@/components/ui/input';
 import { Focusable } from '@/src/components/Focusable';
+import { usePartyChat } from '@/src/hooks/useWatchParty';
 import { t } from '@/src/i18n';
-import type { PartyChatLine } from '@/src/party/protocol';
 import { TV_FOCUS_BORDER_CLASSNAME } from '@/src/utils/tv';
 
 interface PlayerChatDrawerProps {
   visible: boolean;
-  chat: PartyChatLine[];
+  displayName: string;
   onSend: (text: string) => void;
   onClose: () => void;
 }
 
 export const PlayerChatDrawer = ({
   visible,
-  chat,
+  displayName,
   onSend,
   onClose,
 }: PlayerChatDrawerProps) => {
+  const chat = usePartyChat();
   const [draft, setDraft] = useState('');
   // Keeps the newest message in view: the drawer's ScrollView never
   // auto-scrolled, so with the keyboard open (or a long history) new lines
@@ -119,6 +121,7 @@ export const PlayerChatDrawer = ({
           // First tap with the keyboard open hits the element, not just
           // the keyboard dismissal (the "needs two taps" lag).
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
           <Text size="sm" className="mb-3 text-muted-foreground">
             Messages stay in this room.
@@ -128,47 +131,73 @@ export const PlayerChatDrawer = ({
               No messages yet.
             </Text>
           ) : (
-            chat.map((line, i) => (
-              <Text
-                key={`${line.from}-${i}`}
-                size="sm"
-                className="mb-1 text-foreground"
-              >
-                <Text size="sm" bold className="text-foreground">
-                  {line.from}
-                </Text>{' '}
-                {line.text}
-              </Text>
-            ))
+            chat.map((line, i) => {
+              const mine = line.from === displayName;
+              return (
+                <VStack
+                  key={`${line.from}-${i}`}
+                  className={`mb-2 max-w-[85%] rounded-2xl border px-3 py-2 ${
+                    mine
+                      ? 'self-end border-primary/30 bg-primary/15'
+                      : 'self-start border-border bg-background/60'
+                  }`}
+                >
+                  <Text
+                    size="xs"
+                    bold
+                    className={mine ? 'text-primary' : 'text-muted-foreground'}
+                  >
+                    {line.from}
+                  </Text>
+                  <Text
+                    size="md"
+                    className={mine ? 'text-primary-foreground' : 'text-foreground'}
+                    style={styles.chatText}
+                  >
+                    {line.text}
+                  </Text>
+                </VStack>
+              );
+            })
           )}
         </ScrollView>
         <HStack space="sm" className="items-center px-4 py-3">
           <Box className="flex-1">
-            <Input>
+            <Input className="rounded-2xl border border-border bg-background/60">
               <InputField
                 value={draft}
                 onChangeText={setDraft}
                 placeholder={t('party.chatPlaceholder')}
+                placeholderTextColor="#8c8c8c"
                 maxLength={200}
-                // TRUE enter key, no "Done"/"Go" action button: multiline
-                // Android inputs keep IME_FLAG_NO_ENTER_ACTION (RN 0.86),
-                // so the keyboard shows a plain ↵. `newline` makes ↵ insert
-                // line breaks; sending stays on the Send button.
-                multiline
-                textAlignVertical="top"
-                submitBehavior="newline"
+                style={styles.chatInput}
+                // Single-line composer (same reason as the room chat):
+                // no growing field pushing the keyboard layout around.
+                returnKeyType="send"
+                onSubmitEditing={() => sendDraft()}
               />
             </Input>
           </Box>
           <Focusable
             onPress={sendDraft}
-            className="items-center rounded-md bg-foreground px-4 py-2"
+            className="items-center rounded-md bg-primary px-4 py-2"
             focusedClassName={TV_FOCUS_BORDER_CLASSNAME}
           >
-            <Text className="font-semibold text-background">Send</Text>
+            <Text className="font-semibold text-primary-foreground">Send</Text>
           </Focusable>
         </HStack>
       </Box>
     </Box>
   );
 };
+
+const styles = StyleSheet.create({
+  chatText: {
+    textAlign: 'right',
+  },
+  chatInput: {
+    minHeight: 44,
+    maxHeight: 44,
+    fontSize: 15,
+  },
+});
