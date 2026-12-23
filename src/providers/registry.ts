@@ -109,6 +109,41 @@ export const resetActiveProviders = (): void => {
   activeProviders = null;
 };
 
+/**
+ * Test seam (scripts/test-staged-flush-v105.ts): inject a synthetic
+ * provider fleet. The staged-flush race needs fake providers with
+ * millisecond-precise latencies — the real fleet answers in seconds and
+ * touches the network. Passing `null` restores the normal assembly.
+ */
+export const setActiveProvidersForTest = (
+  providers: Provider[] | null,
+): void => {
+  activeProviders = providers;
+};
+
+/**
+ * Test seam: shrink the hedge delay so the wave race is reproducible
+ * offline (production keeps the 4s default below).
+ */
+let hedgeDelayMs = 4_000;
+export const setHedgeDelayForTests = (ms: number): void => {
+  hedgeDelayMs = Math.max(0, ms);
+};
+
+/**
+ * Test seam: override the walk's GATE probe (the wave-end health
+ * verdict). tsx loads these modules as frozen ESM namespaces, so a
+ * suite cannot monkey-patch linkHealth from outside — the fake fleet's
+ * URLs are also unroutable, and the real XHR probe does not exist in
+ * Node at all. `null` (the app's state) keeps the shared wire probe.
+ */
+let gateProbe: typeof probeFirstHealthy | null = null;
+export const setGateProbeForTests = (
+  probe: typeof probeFirstHealthy | null,
+): void => {
+  gateProbe = probe;
+};
+
 const makeProgress = (
   provider: Provider,
   status: ProviderStatus,
@@ -440,7 +475,6 @@ export const resolveAllLinks = async (
   // background search on the happy path; a slow/struggling wave 1 is
   // exactly the case the prep pays for. A wave that fails fast (before
   // the delay) runs the next lane live exactly as before.
-  const HEDGE_DELAY_MS = 4_000;
   const stagedRuns = new Map<string, Promise<void>>();
   const stagedBuckets = new Map<string, ExtractorLink[]>();
   const stagedStatus = new Map<string, ProviderStatus>();
@@ -453,6 +487,24 @@ export const resolveAllLinks = async (
   // healthy link ends the walk. A provider that exceeds its budget keeps
   // RUNNING in the background — its late links still surface through
   // `onLink` (progressive UI) — the walk's early exit never drops them.
+  //
+  // v1.0.5 — THE STAGED-FLUSH LAW (the سلمى E85 report: `identities=1`
+  // vs `YouTube: 0`). The sentence above was TRUE for live runs but a
+  // LIE for staged ones: a hedged lane's links land in its private
+  // bucket and were adopted ONLY when the walk officially entered that
+  // provider's wave. When an earlier wave's gate re-probe finally
+  // answered healthy, the walk ended with the staged bucket still
+  // pending — and the bucket's links were dropped on the floor, uncounted
+  // and invisible, while the provider's own trace honestly counted them
+  // (the report contradiction). The race decided it: E85's slow عرب سيد
+  // CDN answered healthy at wave 2's gate → YouTube's staged identity
+  // vanished; E88's never did → the walk entered wave 3 → both survived.
+  // Every staged lane now FLUSHES into the live list when it completes
+  // without its wave being entered — links, counters and status surface
+  // through the same progressive `onLink` stream, exactly like a live
+  // run that outlived its budget. For Arabic content the flushed
+  // YouTube identities stay MANUAL picks (the v1.0.3 law is applied by
+  // the screens' autoPlayableLinks, not by this list).
   const runOne = async (provider: Provider, staged = false) => {
     // Staged lanes are INVISIBLE: their links bucket up and their
     // progress lives in stagedStatus, never in the shared progress map —
@@ -537,9 +589,15 @@ export const resolveAllLinks = async (
     if (bucket && bucket.length) stagedBuckets.set(provider.id, bucket);
   };
 
+  /** Providers whose staged bucket was already surfaced (by wave entry
+   * or by the post-walk flush) — the double-push guard. */
+  const adoptedProviders = new Set<string>();
+
   /** Surface one provider's staged links + final status — only ever
    * called when the walk officially enters that provider's wave. */
   const adoptStaged = (provider: Provider) => {
+    if (adoptedProviders.has(provider.id)) return;
+    adoptedProviders.add(provider.id);
     const bucket = stagedBuckets.get(provider.id) ?? [];
     for (const link of bucket) pushLink(provider, link);
     const current = progress.get(provider.id);
@@ -584,7 +642,7 @@ export const resolveAllLinks = async (
             if (stagedRuns.has(p.id)) continue;
             stagedRuns.set(p.id, runOne(p, true));
           }
-        }, HEDGE_DELAY_MS);
+        }, hedgeDelayMs);
       }
     }
 
@@ -625,7 +683,7 @@ export const resolveAllLinks = async (
         if (delayMs) {
           await new Promise((r) => setTimeout(r, delayMs));
         }
-        healthy = await probeFirstHealthy([...links], probeBudget).catch(
+        healthy = await (gateProbe ?? probeFirstHealthy)([...links], probeBudget).catch(
           () => null,
         );
         if (healthy) break;
@@ -639,6 +697,32 @@ export const resolveAllLinks = async (
     }
   }
   clearHedge();
+
+  // v1.0.5 — THE STAGED-FLUSH (see runOne's doc above). Every staged
+  // run whose wave was never entered surfaces its bucket now or the
+  // moment it completes: the walk's early exit must never drop links a
+  // lane already paid for. Awaiting here would stall the return on a
+  // 20–60s background search, so the flush rides a continuation — the
+  // screens' progressive `onLink` stream picks the late rows up exactly
+  // like a budget-exceeded live lane's late links always have.
+  for (const [stagedId, stagedRun] of stagedRuns) {
+    if (adoptedProviders.has(stagedId)) continue;
+    const provider = participants.find((p) => p.id === stagedId);
+    if (!provider) continue;
+    void stagedRun
+      .catch(() => null)
+      .then(() => {
+        if (adoptedProviders.has(stagedId)) return;
+        adoptedProviders.add(stagedId);
+        const bucket = stagedBuckets.get(stagedId) ?? [];
+        for (const link of bucket) pushLink(provider, link);
+        const current = progress.get(stagedId);
+        if (current) {
+          current.status = stagedStatus.get(stagedId) ?? 'done';
+        }
+        emitProgress();
+      });
+  }
 
   if (walkEndedHealthy) {
     // The walk ended early on a healthy link — providers that never ran
