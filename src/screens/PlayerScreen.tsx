@@ -55,7 +55,11 @@ import {
 } from '@/src/providers/types';
 import { qualityLabel } from '@/src/providers/quality';
 import { orderForStart } from '@/src/providers/registry';
-import { providerDisplayName } from '@/src/providers/strategy';
+import {
+  autoPlayableLinks,
+  providerDisplayName,
+  youtubeManualOnlyContent,
+} from '@/src/providers/strategy';
 import { useLanguage, getLanguage } from '@/src/i18n';
 import { useDownloads } from '@/src/hooks/useDownloads';
 import { TMDBService } from '@/src/services/TMDBService';
@@ -504,13 +508,34 @@ export const PlayerScreen = ({
     ) {
       return;
     }
+    // v1.0.3 — MANUAL-ONLY YOUTUBE (the «مسلسل سلمى» fake-upload report):
+    // the machine never AUTO-plays a YouTube identity for Arabic-fleet
+    // content — the bait uploads pass every metadata gate (real name,
+    // real episode number, real duration) while serving different video.
+    // They stay in the sheet ("الجودات") as conscious manual picks.
+    const autoCandidates = providerMeta
+      ? autoPlayableLinks(providerLinksState.links, providerMeta)
+      : providerLinksState.links;
+    if (!autoCandidates.length) {
+      // Only YouTube identities arrived so far. While a provider is
+      // still mid-flight the machine stays pending (عرب سيد may still
+      // land); once everything settles, surface the honest no-sources
+      // card — its "الجودات" sheet keeps the YouTube rows pickable.
+      const allSettledNow =
+        providerLinksState.progress.length > 0 &&
+        providerLinksState.progress.every(
+          (p) => p.status === 'done' || p.status === 'error',
+        );
+      if (allSettledNow) setNoSource(true);
+      return;
+    }
     const orderedLinks = pinPreferredOrder(
       // v3.9.1 — THE START-LOW LAW: the auto-play's probe ladder runs
       // quality-ASCENDING (the field directive «يجب البدء بالمنخفضة»),
       // so the first HEALTHY link the probe meets is the lowest live
       // rung, and the blind slow-network pick below (orderedLinks[0])
       // is the lowest too. Display order (sheets/drawer) is untouched.
-      orderForStart(providerLinksState.links, startOrderLang),
+      orderForStart(autoCandidates, startOrderLang),
       pinnedSource,
     );
     // Re-arm while the probe found nothing healthy: mark the attempt as
@@ -700,6 +725,14 @@ export const PlayerScreen = ({
             setNoSource(true);
             return;
           }
+          // v1.0.3 — MANUAL-ONLY YOUTUBE: a rescued identity is never
+          // auto-played for Arabic-fleet content (the «مسلسل سلمى» fake
+          // law — see strategy.ts). The sheet's own resolve surfaces the
+          // same wave-3 rows as manual picks.
+          if (meta && youtubeManualOnlyContent(meta)) {
+            setNoSource(true);
+            return;
+          }
           setEffectiveResumeFrom(resumeFromSeconds);
           playProviderLink({
             link: rescued[0],
@@ -810,9 +843,16 @@ export const PlayerScreen = ({
       // candidates run quality-ASCENDING, so a burned low rung escalates
       // to the next-lowest live one (the mirror of the auto-play law —
       // the machine only ever climbs when the lower rung actually died).
+      // v1.0.3 — MANUAL-ONLY YOUTUBE: the auto walk never lands on a
+      // YouTube identity for Arabic-fleet content (manual picks only).
       const remaining = pinPreferredOrder(
         orderForStart(
-          [...providerLinksState.links, ...rescuedLinksRef.current],
+          providerMeta
+            ? autoPlayableLinks(
+                [...providerLinksState.links, ...rescuedLinksRef.current],
+                providerMeta,
+              )
+            : [...providerLinksState.links, ...rescuedLinksRef.current],
           startOrderLang,
         ),
         getPinnedSource(item.id),
@@ -860,7 +900,18 @@ export const PlayerScreen = ({
             }
             const stillLeft = pinPreferredOrder(
               orderForStart(
-                [...providerLinksState.links, ...rescuedLinksRef.current],
+                providerMeta
+                  ? autoPlayableLinks(
+                      [
+                        ...providerLinksState.links,
+                        ...rescuedLinksRef.current,
+                      ],
+                      providerMeta,
+                    )
+                  : [
+                      ...providerLinksState.links,
+                      ...rescuedLinksRef.current,
+                    ],
                 startOrderLang,
               ),
               getPinnedSource(item.id),
@@ -886,6 +937,7 @@ export const PlayerScreen = ({
       runYoutubeRescue,
       item.id,
       source,
+      providerMeta,
     ],
   );
   // Both directions of the (formerly mutually recursive) pair ride refs
@@ -1384,6 +1436,15 @@ export const PlayerScreen = ({
           <Text size="sm" className="mt-2 text-center text-muted-foreground">
             {tt('src.noSourcesBody')}
           </Text>
+          {/* v1.0.3 — when the engine's only survivors are YouTube
+              identities (manual-only lane), say so: the sheet keeps them
+              pickable, and the user deserves to know why nothing
+              auto-played and that content needs their verification. */}
+          {providerLinksState.links.some((l) => l.type === 'youtube') && (
+            <Text size="xs" className="mt-2 text-center text-muted-foreground">
+              {tt('src.ytManualHint')}
+            </Text>
+          )}
           <SourceDiagnostics
             progress={providerLinksState.progress}
             context={`${title}${subtitle ? ` — ${subtitle}` : ''}`}

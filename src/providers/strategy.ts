@@ -50,7 +50,7 @@
  *  `null` return = the provider is skipped for this content.
  */
 
-import type { Provider, TmdbMeta } from './types';
+import type { ExtractorLink, Provider, TmdbMeta } from './types';
 
 /**
  * Resolution waves. The same three numbers route BOTH content families:
@@ -68,6 +68,41 @@ export type StrategyWave = 1 | 2 | 3;
  * Missing enrichment defaults to `false` (foreign lane: vidrock). */
 export const isArabicOriginContent = (meta: TmdbMeta): boolean =>
   (meta.originalLanguage ?? '').slice(0, 2).toLowerCase() === 'ar';
+
+/**
+ * v1.0.3 — THE MANUAL-ONLY YOUTUBE LAW (the «مسلسل سلمى» report).
+ *
+ * A wave-3 YouTube identity is metadata-honest but content-BLIND: the
+ * bait uploads that dominate Arabic-series searches carry the real
+ * show's name, the real episode number, the real cover and a genuine
+ * in-range duration — every identity gate passes, and what actually
+ * plays is a different video (the report: سلمى E41 answered by an
+ * عالمة TV upload while عرب سيد serves the real episode). No metadata
+ * filter can tell those apart, so the POLICY must: for Arabic-fleet
+ * content the machine NEVER auto-plays a YouTube identity — the links
+ * stay in the sheet/drawer as clearly-labelled MANUAL picks, because a
+ * conscious human tap is the only gate that can verify content.
+ *
+ * The routing test mirrors the registry's own law: a MISSING
+ * `originalLanguage` routes to the Arabic fleet (the screens build bare
+ * metas; enrichment happens inside resolveAllLinks). YouTube never
+ * joins foreign walks anyway, so the filter is a no-op there.
+ */
+export const youtubeManualOnlyContent = (meta: TmdbMeta): boolean =>
+  isArabicOriginContent(meta) || !meta.originalLanguage;
+
+/**
+ * The auto-play probe / failover walk candidate list: YouTube identities
+ * are REMOVED for manual-only content (they remain manual picks in the
+ * sheet and the drawer). Unchanged for everything else.
+ */
+export const autoPlayableLinks = (
+  links: ExtractorLink[],
+  meta: TmdbMeta,
+): ExtractorLink[] =>
+  youtubeManualOnlyContent(meta)
+    ? links.filter((link) => link.type !== 'youtube')
+    : links;
 
 /** Is this provider part of the external-servers (embed/API) lane? */
 export const isExternalServerProvider = (provider: Provider): boolean =>

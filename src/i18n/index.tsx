@@ -702,6 +702,17 @@ const STRINGS = {
     en: 'Playback starts automatically once a title is picked.',
   },
   'room.noStream': { ar: 'لا يوجد رابط بث متاح', en: 'No stream link available' },
+  // v1.0.3 — the manual-only YouTube lane (the «مسلسل سلمى» fake-upload
+  // law): what the no-stream card says when the engine's only survivors
+  // are YouTube identities the machine refused to auto-play.
+  'room.ytManualHint': {
+    ar: 'المصادر الأساسية (عرب سيد / ديليموشن) لم تجد رابطاً سالماً — نتائج يوتيوب متاحة يدوياً وقد لا يطابق محتواها الحلقة',
+    en: 'Primary servers found no healthy link — YouTube results are a manual pick and may not match the episode',
+  },
+  'room.ytManualButton': {
+    ar: 'تجربة يوتيوب ({n})',
+    en: 'Try YouTube ({n})',
+  },
   'room.retry': { ar: 'إعادة المحاولة', en: 'Retry' },
   'room.pickOther': { ar: 'اختيار محتوى آخر', en: 'Pick another title' },
   'room.noVideo': { ar: 'لا يوجد فيديو حالياً', en: 'No video yet' },
@@ -968,6 +979,12 @@ const STRINGS = {
   },
   'src.autoBadge': { ar: 'تلقائي', en: 'Auto' },
   'src.sourcesButton': { ar: 'الجودات', en: 'Qualities' },
+  // v1.0.3 — the solo player's no-sources card says WHY nothing
+  // auto-played when only YouTube identities survived (manual-only lane).
+  'src.ytManualHint': {
+    ar: 'نتائج يوتيوب تعمل بالاختيار اليدوي فقط من «الجودات» — تحقق من مطابقة المحتوى قبل المشاهدة',
+    en: 'YouTube results are manual-only picks in “Qualities” — verify the content matches before watching',
+  },
   'src.autoHls': {
     ar: 'تلقائي — كل الجودات',
     en: 'Auto — all qualities',

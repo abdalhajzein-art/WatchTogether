@@ -56,7 +56,11 @@ import { TMDBService } from '@/src/services/TMDBService';
 import { resolveAllLinks, linkId as engineLinkIdOf } from '@/src/providers/registry';
 import { probeFirstHealthy } from '@/src/providers/linkHealth';
 import { qualityLabel } from '@/src/providers/quality';
-import { providerDisplayName } from '@/src/providers/strategy';
+import {
+  autoPlayableLinks,
+  providerDisplayName,
+  youtubeManualOnlyContent,
+} from '@/src/providers/strategy';
 import {
   linkHeaders,
   type ExtractorLink,
@@ -612,6 +616,28 @@ export const RoomScreen = ({
   // rescue lane and the engine-resolve effect need it (see both below).
   const year = (getReleaseDate(item ?? ({} as MediaItem)) || '').split('-')[0];
 
+  /**
+   * v1.0.3 — the room's engine meta (the twin of the solo player's
+   * providerMeta): feeds the MANUAL-ONLY YOUTUBE filter in the room's
+   * auto-pick and failover walk. Bare by design — enrichment happens
+   * inside resolveAllLinks, and a missing originalLanguage means the
+   * Arabic fleet (the registry's own routing law), which is exactly the
+   * fleet whose YouTube results are manual-only.
+   */
+  const roomMeta = useMemo<TmdbMeta | null>(() => {
+    if (!item) return null;
+    return {
+      tmdbId: item.id,
+      imdbId,
+      title: getTitle(item),
+      year: year ? Number(year) : null,
+      mediaType: type,
+      season: type === 'tv' ? season : undefined,
+      episode: type === 'tv' ? episode : undefined,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item, imdbId, type, season, episode, year]);
+
   const runYoutubeRescue = useCallback(
     (resumeFromSeconds: number) => {
       // v4.5.0 — YouTube CONTENT is already the YouTube lane: a failed
@@ -659,7 +685,18 @@ export const RoomScreen = ({
             setNoSource(true);
             return;
           }
+          // The rescued identities stay visible for the manual button /
+          // drawer chips either way.
           setEngineLinks((prev) => [...prev, ...rescued]);
+          // v1.0.3 — MANUAL-ONLY YOUTUBE (the «مسلسل سلمى» fake-upload
+          // law): the machine never auto-plays a rescued identity for
+          // Arabic-fleet content. The no-stream card below carries a
+          // conscious "تجربة يوتيوب" button instead — a human tap is the
+          // only gate that can verify content.
+          if (youtubeManualOnlyContent(meta)) {
+            setNoSource(true);
+            return;
+          }
           resumeRef.current = Math.max(0, resumeFromSeconds);
           const next = rescued.find(
             (link) => !triedLinkIdsRef.current.has(engineLinkIdOf(link)),
@@ -675,7 +712,17 @@ export const RoomScreen = ({
   /** Walk the quality-sorted list to the next link that hasn't failed. */
   const tryNextLink = useCallback(
     (resumeFromSeconds: number) => {
-      const next = [...engineLinks, ...rescuedLinksRef.current].find(
+      // v1.0.3 — MANUAL-ONLY YOUTUBE: the room's auto walk never lands on
+      // a YouTube identity for Arabic-fleet content (the «مسلسل سلمى»
+      // fake law); they stay manual picks (the drawer chips / the
+      // no-stream card's YouTube button).
+      const pool = roomMeta
+        ? autoPlayableLinks(
+            [...engineLinks, ...rescuedLinksRef.current],
+            roomMeta,
+          )
+        : [...engineLinks, ...rescuedLinksRef.current];
+      const next = pool.find(
         (link) => !triedLinkIdsRef.current.has(engineLinkIdOf(link)),
       );
       if (!next) {
@@ -685,7 +732,7 @@ export const RoomScreen = ({
       resumeRef.current = Math.max(0, resumeFromSeconds);
       playEngineLink(next);
     },
-    [engineLinks, playEngineLink, runYoutubeRescue],
+    [engineLinks, playEngineLink, runYoutubeRescue, roomMeta],
   );
 
   const retryResolution = useCallback(() => {
@@ -833,7 +880,12 @@ export const RoomScreen = ({
         // identity for wave 3 (resolved to a native HTTP stream).
         setEngineLinks(result.links);
         if (resolvedRef.current || sourceRef.current) return;
-        const candidates = result.links.filter(
+        // v1.0.3 — MANUAL-ONLY YOUTUBE: the room's auto-pick never
+        // starts a YouTube identity for Arabic-fleet content (the
+        // «مسلسل سلمى» fake-upload law). When the engine's only
+        // survivors are YouTube rows, the honest no-stream card shows a
+        // conscious "تجربة يوتيوب" button instead.
+        const candidates = autoPlayableLinks(result.links, meta).filter(
           (link) => !triedLinkIdsRef.current.has(engineLinkIdOf(link)),
         );
         if (!candidates.length) {
@@ -1719,6 +1771,17 @@ export const RoomScreen = ({
               <Text bold className="mt-3 text-foreground">
                 {tt('room.noStream')}
               </Text>
+              {/* v1.0.3 — MANUAL-ONLY YOUTUBE: when the engine's only
+                  survivors are YouTube identities (the «مسلسل سلمى»
+                  fake-upload law), the machine refused to auto-play
+                  them. Offer them as a CONSCIOUS pick with an honest
+                  "verify the content" warning — a human tap is the only
+                  gate that can tell a bait upload from the real episode. */}
+              {engineLinks.some((l) => l.type === 'youtube') && (
+                <Text size="xs" className="mt-2 text-center text-muted-foreground">
+                  {tt('room.ytManualHint')}
+                </Text>
+              )}
               <HStack space="sm" className="mt-4">
                 <Focusable
                   onPress={retryResolution}
@@ -1739,6 +1802,30 @@ export const RoomScreen = ({
                   </Focusable>
                 )}
               </HStack>
+              {engineLinks.some((l) => l.type === 'youtube') && (
+                <Focusable
+                  onPress={() => {
+                    // A conscious YouTube pick: play the first rescued
+                    // identity on THIS device (per-device source law).
+                    const pick = engineLinks.find(
+                      (l) =>
+                        l.type === 'youtube' &&
+                        !triedLinkIdsRef.current.has(engineLinkIdOf(l)),
+                    );
+                    if (!pick) return;
+                    triedLinkIdsRef.current.delete(engineLinkIdOf(pick));
+                    playEngineLink(pick);
+                  }}
+                  className="mt-3 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-2"
+                  focusedClassName={TV_FOCUS_BORDER_CLASSNAME}
+                >
+                  <Text size="sm" bold className="text-destructive">
+                    {tt('room.ytManualButton', {
+                      n: engineLinks.filter((l) => l.type === 'youtube').length,
+                    })}
+                  </Text>
+                </Focusable>
+              )}
             </VStack>
           ) : lobby ? (
             <VStack className="flex-1 items-center justify-center px-6">
