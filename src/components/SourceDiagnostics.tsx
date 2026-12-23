@@ -61,6 +61,12 @@ export const SourceDiagnostics = ({
       arabseed.solve ? `solve=${arabseed.solve}` : null,
       arabseed.lane ? `lane=${arabseed.lane}` : null,
       `matched=${arabseed.matched}`,
+      // v1.0.4 — the two phases the سلمى E42 report left unnamed: the
+      // grid load (`grid:90:pg3` · `movie` · `net`) and the episode pick
+      // (`ok:S1E42` · `no-url`). A missing `watch=` bit plus these two
+      // now tells the whole story of a dead lane in one pasted line.
+      arabseed.load ? `load=${arabseed.load}` : null,
+      arabseed.resolve ? `resolve=${arabseed.resolve}` : null,
       arabseed.watch ? `watch=${arabseed.watch}` : null,
       `links=${arabseed.links}`,
     ].filter(Boolean);

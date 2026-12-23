@@ -1794,8 +1794,13 @@ export const queriesFor = (meta: TmdbMeta): string[] => {
  * card. Scoring against the core (instead of the raw candidate) lets
  * short-named shows' episode cards match again; the season/episode
  * HINTS below still settle correctness on top.
+ *
+ * v1.0.4 — exported: the arabseed provider's season-container gate
+ * (pickSeasonContainer) needs the same "same show" proof for its
+ * backlinks; a second, drifting copy of this stripper would be exactly
+ * how wrong-show containers start passing.
  */
-const coreOfTitle = (title: string): string =>
+export const coreOfTitle = (title: string): string =>
   normalizeTitle(title)
     .replace(/(?:الحلقه|حلقه|الحلقات|حلقات)\s*\d+/g, ' ')
     .replace(

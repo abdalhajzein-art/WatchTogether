@@ -13,7 +13,10 @@
 
 import { hydrateCookieJar } from './http';
 import { arabicProviders } from './arabic';
-import { setArabseedMatched } from './arabic/arabseed';
+import {
+  setArabseedMatched,
+  setArabseedResolve,
+} from './arabic/arabseed';
 import { englishProviders } from './english';
 import { getFlixQuestProviders } from './english/flixquest';
 import { getEmbedServerProviders } from './embedServers';
@@ -497,9 +500,11 @@ export const resolveAllLinks = async (
         return;
       }
       setStatus('resolving');
+      let resolvedEpisode: string | null = null;
       for (const match of matches) {
         const watch = await resolveWatchUrl(match, meta);
         if (!watch) continue;
+        resolvedEpisode = `ok:S${meta.season ?? 1}E${meta.episode ?? 1}`;
         const countBefore = () =>
           bucket ? bucket.length : (progress.get(provider.id)?.linkCount ?? 0);
         const before = countBefore();
@@ -509,6 +514,13 @@ export const resolveAllLinks = async (
           // try the next matched entry
         }
         if (countBefore() > before) break; // links found — this candidate works
+      }
+      // v1.0.4 — the arabseed lane's episode-pick verdict for the source
+      // report (the سلمى E42 blind spot: `matched=1 links=0` with no
+      // `watch=` bit left the phase that died unnamed; `resolve=` says
+      // whether the season/episode gates rejected every candidate).
+      if (provider.id === 'arabseed') {
+        setArabseedResolve(resolvedEpisode ?? 'no-url');
       }
       setStatus('done');
     };

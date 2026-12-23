@@ -3,12 +3,19 @@
  * (`m.myseed.tv`, theme `MySeed`; the old `e.arabseed.ink` domain now just
  * redirects there and the `Elshaikh2021` theme markup is gone).
  *
- * Live structure (verified 2026-12):
+ * Live structure (verified 2026-12; the host now redirects to myseed.sbs —
+ * the redirect is followed, so the pinned mainUrl stays rotation-proof):
  *  - Search:   `/find/?word=Q` renders `a.movie__block` cards.
- *  - Series:   episode grids are `ul.episodes__list li a` (e.g. `-s2-eps8` slugs).
- *  - Watching: every post has a `/watch/` subpage with `li[data-link]` server
- *    buttons carrying a `data-qu` (480/720/1080). Links come in three flavours:
- *    the native `/vids.php?t=…` server, base64-obfuscated redirects
+ *  - Series:   season grids are `ul.episodes__list li a` — SLICED INTO
+ *    40-EPISODE PAGES chained by `<link rel="next">` (v1.0.4: load()
+ *    walks the whole chain; a season of 90 episodes = 3 pages). An
+ *    EPISODE page embeds only the static 1–40 window with NO chain of
+ *    its own — its grid is completed from the season container's
+ *    backlink (see pickSeasonContainer).
+ *  - Watching: every post has a `/watch/` subpage with `li[data-link]`
+ *    server buttons carrying a `data-qu` (480/720/1080). Links come in
+ *    three flavours: the native `/vids.php?t=…` server (one gateway
+ *    iframe hop → a cdn.makeup `<source>`), base64-obfuscated redirects
  *    (`m.myseed.pics/vid/?id=<base64 embed URL>`), and plain embed URLs
  *    (vidmoly / voe / playmogo…).
  */
@@ -25,6 +32,7 @@ import { loadExtractor } from '../extractors';
 import { inferLinkType } from '../types';
 import { cleanArabicTitle } from './shared';
 import { solveCloudflare } from '../cloudflare';
+import { coreOfTitle } from '../tmdbBridge';
 
 /** v3.7.8 — the site answers on BOTH hosts (hrefs in the cards point at
  * the bare domain). `m.` stays primary; the bare domain is the fallback
@@ -75,6 +83,18 @@ export interface ArabseedTrace {
   lane: string | null;
   /** Candidates the matcher accepted (gated ≥55). */
   matched: number;
+  /** v1.0.4 — the load() grid's verdict: `grid:N:pgM` · `movie` · `net`.
+   *
+   * The سلمى E42 report died with `matched=1 links=0` and NO `watch=`
+   * bit — the lane failed BETWEEN the match and loadLinks, and nothing
+   * in the report said so. `load=` names that phase now: how many
+   * episodes the grid actually carried (after the v1.0.4 pagination
+   * walk) and how many pages they came from, or `movie`/`net` when the
+   * page wasn't a grid at all / never answered. */
+  load: string | null;
+  /** v1.0.4 — the episode pick: `ok:S1E42` · `no-url` · null (never
+   * reached — every match was rejected before load() ran). */
+  resolve: string | null;
   /** The watch page's verdict: `ok` · `net` · `empty-grid`. */
   watch: string | null;
   /** Links the lane actually emitted. */
@@ -89,6 +109,8 @@ let arabseedTrace: ArabseedTrace = {
   solve: null,
   lane: null,
   matched: 0,
+  load: null,
+  resolve: null,
   watch: null,
   links: 0,
 };
@@ -100,6 +122,13 @@ export const getArabseedTrace = (): ArabseedTrace | null =>
  * in tmdbBridge, which must not import provider modules). */
 export const setArabseedMatched = (count: number): void => {
   trace({ matched: count });
+};
+
+/** v1.0.4 — the registry records resolveWatchUrl's verdict for the
+ * report: `ok:S1E42` when an episode URL was picked, `no-url` when every
+ * matched candidate failed the season/episode gates. */
+export const setArabseedResolve = (verdict: string): void => {
+  trace({ resolve: verdict });
 };
 
 const trace = (patch: Partial<ArabseedTrace>): void => {
@@ -302,6 +331,151 @@ export const episodeNumberOf = (text: string): number | null => {
   return getInt(text);
 };
 
+/* ── v1.0.4 — THE PAGINATED SEASON GRID (the سلمى E42 report) ────────
+ *
+ * The field report read `search=ok:25 … matched=1 links=0` with NO
+ * `watch=` bit: the lane died BETWEEN the match and loadLinks. The live
+ * audit of the matched card (the /selary/ season container, score 100)
+ * found why: MySeed slices a season's episode grid into pages of 40
+ * (`<link rel="next">` chains them; سلمى's 90 episodes = 3 pages), and
+ * load() only ever parsed page 1. resolveWatchUrl's exact gate then
+ * found neither episode 42 (it lives on page 2) nor any fallback →
+ * null → loadLinks never ran → a silent zero, and the walk fell
+ * through to the manual-YouTube lane. Every episode past #40 of any
+ * show was unresolvable — the newest episodes included: an episode
+ * card's own page embeds the same static 1–40 window with no chain of
+ * its own.
+ *
+ * Two completions now run inside load():
+ *  1. THE PAGINATION WALK — a selary page's rel=next chain is followed
+ *     (capped at MAX_GRID_PAGES, deduped by URL) until a page stops
+ *     adding episodes.
+ *  2. THE WINDOW RESCUE — an EPISODE page's static window is completed
+ *     from its season container backlink (the breadcrumb «مسلسل سلمى
+ *     الموسم الاول»), but only when the container's core name IS the
+ *     page's own show and its season matches — a related show's
+ *     container, or another season's, can never inject episodes
+ *     (wrong-content playback is the one sin this engine must not
+ *     commit; see pickSeasonContainer's gates).
+ */
+
+/** A grid page carries ~40 episodes; 8 pages (320) is beyond any season
+ * the sites actually host — the cap only bounds a runaway chain. */
+const MAX_GRID_PAGES = 8;
+
+export interface GridAnchor {
+  url: string;
+  label: string;
+}
+
+const gridAnchorsOf = (root: ReturnType<typeof parse>): GridAnchor[] =>
+  root
+    .querySelectorAll('ul.episodes__list li a[href]')
+    .map((a) => ({
+      url: a.getAttribute('href') ?? '',
+      label: (
+        a.querySelector('.epi__num')?.text ??
+        a.getAttribute('title') ??
+        a.getAttribute('href') ??
+        ''
+      ).trim(),
+    }));
+
+/** The page's `<link rel="next">` — WordPress's canonical grid chain
+ * (attribute-order agnostic; `&amp;` decoded). */
+export const relNextOf = (html: string): string | null => {
+  for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
+    if (!/rel=["']next["']/i.test(tag)) continue;
+    const href = /href=["']([^"']+)["']/i.exec(tag)?.[1];
+    if (href) return href.replace(/&amp;/g, '&');
+  }
+  return null;
+};
+
+/** The page fetcher seam: the provider passes its httpGet, the
+ * regression suite passes fixture pages — the walk itself stays pure. */
+export type GridFetcher = (
+  url: string,
+) => Promise<{ ok: boolean; text: string } | null>;
+
+/**
+ * Merge a grid's full rel=next chain into one anchor list (deduped by
+ * URL). Stops on a dead page, an empty grid, a page that adds nothing
+ * new (a looping chain), or the MAX_GRID_PAGES cap.
+ */
+export const collectGridAnchors = async (
+  firstPageText: string,
+  firstPageAnchors: GridAnchor[],
+  fetchPage: GridFetcher,
+): Promise<{ anchors: GridAnchor[]; pages: number }> => {
+  const anchors = [...firstPageAnchors];
+  const seen = new Set(anchors.map((a) => a.url));
+  let pages = 1;
+  let next = relNextOf(firstPageText);
+  while (next && pages < MAX_GRID_PAGES) {
+    const page = await fetchPage(next).catch(() => null);
+    if (!page?.ok) break;
+    const got = gridAnchorsOf(parse(page.text));
+    if (!got.length) break;
+    let added = 0;
+    for (const a of got) {
+      if (!a.url || seen.has(a.url)) continue;
+      seen.add(a.url);
+      anchors.push(a);
+      added += 1;
+    }
+    pages += 1;
+    if (!added) break; // a pure-repeat page: the chain looped or ended
+    next = relNextOf(page.text);
+  }
+  return { anchors, pages };
+};
+
+/**
+ * v1.0.4 — which /selary/ backlink on an EPISODE page is this episode's
+ * own season container: the breadcrumb whose full grid completes the
+ * page's static window. Two gates, both mandatory:
+ *   NAME — the container's core name (coreOfTitle: episode/season
+ *     markers and marketing filler stripped) must be the page's own
+ *     show, bidirectionally contained («سلمى» ⊆ «سلمى الثانية
+ *     والأربعون»). A related show's container («سلمى الليلة») never
+ *     passes — merging its grid would inject ANOTHER show's episodes.
+ *   SEASON — a season-MARKED container must carry the page's own
+ *     season; a season-less container is trusted only on season-1
+ *     pages (the multi-season shows index one selary per season, so a
+ *     season-less one cannot prove which season its grid holds).
+ */
+export const pickSeasonContainer = (
+  root: ReturnType<typeof parse>,
+  pageTitle: string,
+  pageSeason: number,
+): string | null => {
+  const pageCore = coreOfTitle(pageTitle);
+  if (!pageCore || pageCore.length < 3) return null;
+  const seen = new Set<string>();
+  const marked: string[] = [];
+  const unmarked: string[] = [];
+  for (const a of root.querySelectorAll('a[href*="/selary/"]')) {
+    const href = a.getAttribute('href') ?? '';
+    if (!/^https?:\/\//.test(href) || seen.has(href)) continue;
+    seen.add(href);
+    const text = a.text?.trim() ?? '';
+    if (!text) continue;
+    const core = coreOfTitle(text);
+    if (!core || core.length < 3) continue;
+    if (!pageCore.includes(core) && !core.includes(pageCore)) continue;
+    const season = seasonOf(text) ?? seasonOf(href);
+    if (season != null) {
+      if (season === pageSeason) marked.push(href);
+    } else {
+      unmarked.push(href);
+    }
+  }
+  if (marked.length) return marked[0];
+  // A season-less container only vouches for a season-1 page.
+  return pageSeason === 1 ? (unmarked[0] ?? null) : null;
+};
+
 /**
  * Collect search-result anchors from a myseed page. Two shapes exist:
  *  - the plain `/find/` page renders episode/movie cards as `a.movie__block`;
@@ -385,6 +559,8 @@ export const arabseedProvider: Provider = {
       search: null,
       searchHost: null,
       matched: 0,
+      load: null,
+      resolve: null,
       links: 0,
       watch: null,
       solve: null,
@@ -463,7 +639,15 @@ export const arabseedProvider: Provider = {
   },
 
   async load(url) {
-    const page = await httpGet(url, { referer: base(), timeoutMs: 30_000 });
+    let page;
+    try {
+      page = await httpGet(url, { referer: base(), timeoutMs: 30_000 });
+    } catch (error) {
+      // resolveWatchUrl turns the throw into "this candidate is dead" —
+      // the trace still names WHICH phase died on the wire.
+      trace({ load: 'net' });
+      throw error;
+    }
     const root = parse(page.text);
 
     const rawTitle = root.querySelector('title')?.text ?? '';
@@ -479,28 +663,70 @@ export const arabseedProvider: Provider = {
     const year = getInt(/\((19|20)\d{2}\)/.exec(rawTitle)?.[0] ?? '');
 
     // Series: the per-season episode grid.
-    const episodeAnchors = root.querySelectorAll(
-      'ul.episodes__list li a[href]',
-    );
-    if (!episodeAnchors.length) {
+    const baseAnchors = gridAnchorsOf(root);
+    if (!baseAnchors.length) {
+      trace({ load: 'movie' });
       return { title, url, type: 'movie', year, poster, episodes: [] };
     }
 
     const season = seasonOf(url) ?? seasonOf(rawTitle) ?? 1;
-    const episodes = episodeAnchors.map((a) => {
-      const href = a.getAttribute('href') ?? '';
-      const label =
-        a.querySelector('.epi__num')?.text ??
-        a.getAttribute('title') ??
-        href;
-      return {
-        url: href,
-        season,
-        episode: episodeNumberOf(label) ?? episodeNumberOf(href),
-        title: cleanArabicTitle(label).replace(/الحلقة|مدبلجة|مترجمة/g, '').trim(),
-      };
-    });
+    // v1.0.4 — the grid pages ride the same session/cookie lane as any
+    // other request (httpGet); 10s each keeps a dead edge from eating
+    // the provider's 60s budget.
+    const fetchGridPage: GridFetcher = (u) =>
+      httpGet(u, { referer: url, timeoutMs: 10_000 })
+        .then((p) => ({ ok: p.ok, text: p.text }))
+        .catch(() => null);
 
+    // 1) The page's own pagination chain (the selary grids).
+    let { anchors, pages } = await collectGridAnchors(
+      page.text,
+      baseAnchors,
+      fetchGridPage,
+    );
+
+    // 2) THE WINDOW RESCUE — an episode page's grid is a static 1–40
+    //    window with no chain of its own: complete it from the season
+    //    container's FULL grid (its own page 1 + chain), merged and
+    //    deduped against the window. Skipped for selary URLs (their
+    //    chain already ran above) and whenever the backlink fails the
+    //    name/season gates (pickSeasonContainer) — an unprovable
+    //    container merges nothing, so the window stays as good as it
+    //    was, never worse.
+    if (!/\/selary\//i.test(url)) {
+      const container = pickSeasonContainer(root, title, season);
+      if (container && container !== url) {
+        try {
+          const cPage = await httpGet(container, {
+            referer: url,
+            timeoutMs: 12_000,
+          });
+          if (cPage.ok) {
+            const cBase = gridAnchorsOf(parse(cPage.text));
+            if (cBase.length) {
+              const merged = await collectGridAnchors(
+                cPage.text,
+                [...anchors, ...cBase],
+                fetchGridPage,
+              );
+              anchors = merged.anchors;
+              pages += merged.pages;
+            }
+          }
+        } catch {
+          // the window stays as good as it was
+        }
+      }
+    }
+
+    const episodes = anchors.map((a) => ({
+      url: a.url,
+      season,
+      episode: episodeNumberOf(a.label) ?? episodeNumberOf(a.url),
+      title: cleanArabicTitle(a.label).replace(/الحلقة|مدبلجة|مترجمة/g, '').trim(),
+    }));
+
+    trace({ load: `grid:${episodes.length}:pg${pages}` });
     return { title, url, type: 'series', year, poster, episodes };
   },
 
