@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { File } from 'expo-file-system';
 import { VdrkSubtitleService } from '@/src/services/VdrkSubtitleService';
+import { VidfastSubtitleService } from '@/src/services/VidfastSubtitleService';
 import { WyzieService, type WyzieSubtitle } from '@/src/services/WyzieService';
 import type { LocalDownloadedSubtitle } from '@/src/services/DownloadService';
 import {
@@ -88,26 +89,44 @@ export const useSubtitles = ({
     setError(null);
     // Fetch across ALL languages (no `language` filter). Dedup and sort so the
     // default language sits at the top of the picker.
+    //
+    // v1.0.12 — THREE public/keyless lanes race (the «الترجمات احيانا
+    // ماعم تشتغل» report): Wyzie (throws when its key is empty — the
+    // build writes one, see setup-watchtogether) and Vdrk
+    // (Cloudflare-gated on some Arab ISP routes — the live sandbox fetch
+    // answered 200 with 5 Arabic tracks for Lucy while the user's device
+    // saw Wyzie's error and nothing else). VidFast's public
+    // OpenSubtitles proxy joins now: no key, TMDB-keyed, 138 tracks /
+    // 53 languages measured live on Lucy. The picker only errors when
+    // EVERY lane answered nothing — a dead key lane alone is no longer
+    // an error wall over the other two.
     Promise.allSettled([
       WyzieService.searchSubtitles({ tmdbId, season, episode, format }),
       VdrkSubtitleService.searchSubtitles({ tmdbId, season, episode }),
+      VidfastSubtitleService.searchSubtitles({ tmdbId, season, episode }),
     ])
-      .then(([wyzie, vdrk]) => {
+      .then(([wyzie, vdrk, vidfast]) => {
         if (cancelled) return;
         const wyzieTracks = wyzie.status === 'fulfilled' ? wyzie.value : [];
         const vdrkTracks = vdrk.status === 'fulfilled' ? vdrk.value : [];
-        if (wyzie.status === 'rejected' && vdrkTracks.length === 0) {
+        const vidfastTracks =
+          vidfast.status === 'fulfilled' ? vidfast.value : [];
+        const totalTracks =
+          wyzieTracks.length + vdrkTracks.length + vidfastTracks.length;
+        if (totalTracks === 0) {
           setError(
-            wyzie.reason instanceof Error
-              ? wyzie.reason.message
-              : 'Subtitle search failed',
+            wyzie.status === 'rejected'
+              ? wyzie.reason instanceof Error
+                ? wyzie.reason.message
+                : 'Subtitle search failed'
+              : null,
           );
           setRemoteTracks([]);
           return;
         }
         const seen = new Set<string>();
         const unique: WyzieSubtitle[] = [];
-        for (const r of [...vdrkTracks, ...wyzieTracks]) {
+        for (const r of [...vdrkTracks, ...vidfastTracks, ...wyzieTracks]) {
           const key = `${r.language}-${r.display}-${r.isHearingImpaired ? 'cc' : 'n'}`;
           if (seen.has(key)) continue;
           seen.add(key);

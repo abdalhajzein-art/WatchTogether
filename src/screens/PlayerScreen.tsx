@@ -972,7 +972,23 @@ export const PlayerScreen = ({
 
   /** Distinct quality options for the in-player drawer: one entry per
    *  quality (plus Auto for HLS masters), best link pre-picked. Labels are
-   *  quality-only (CloudStream's `Qualities.getStringByInt` style). */
+   *  quality-only (CloudStream's `Qualities.getStringByInt` style).
+   *
+   * v1.0.12 — THE LADDER RUNGS JOIN THE DRAWER (the «الجودات المنخفضة
+   * أيضاً» Lucy report, second leg): the sheet has offered a peeked
+   * ladder's LOW rungs as pickable rows since v1.0.10
+   * (SourcePickerSheet's `rung` rows, the `pinHeight` path), but the
+   * IN-PLAYER drawer — the sheet the user actually has open while
+   * watching — still listed only each link's HEAD quality (the Lucy
+   * screenshot: a selected 720p, a disabled 4K, a second 720p and an
+   * Auto — four rows for a fleet whose Nova master alone carries
+   * 360/720/1080/2160). Every peeked `ladderHeights` rung is now a row
+   * here too, mirroring the sheet's exact addIfAbsent semantics: the
+   * first link per quality wins, a rung that duplicates an explicit
+   * quality rides that row's link. Picking a rung row flows through the
+   * SAME `handleSelectEngineQuality` → `playProviderLink` path, which
+   * pins the rung ON THE MASTER (`pinHeight`, v1.0.10) — demuxed audio
+   * groups stay alive and the room clock is untouched. */
   const providerQualities = useMemo<EngineQualityOption[]>(() => {
     const seen = new Set<number>();
     const out: EngineQualityOption[] = [];
@@ -985,6 +1001,24 @@ export const PlayerScreen = ({
         label: qualityLabel(link.quality),
         link,
       });
+    }
+    // v1.0.12 — the peeked ladder's OTHER rungs as pickable rows
+    // (never for a downloaded local file — it has no ladder).
+    if (!playingDownloaded) {
+      for (const link of providerLinksState.links) {
+        const heights = link.ladderHeights;
+        if (!heights?.length) continue;
+        for (const h of heights) {
+          if (seen.has(h)) continue;
+          seen.add(h);
+          out.push({
+            id: `${providerLinkId(link)}#rung${h}`,
+            label: qualityLabel(h),
+            link,
+            pinHeight: h,
+          });
+        }
+      }
     }
     const auto = providerLinksState.links.find((l) => l.type === 'hls');
     if (auto) {
@@ -1005,7 +1039,7 @@ export const PlayerScreen = ({
       });
     }
     return out;
-  }, [providerLinksState.links, tt]);
+  }, [providerLinksState.links, tt, playingDownloaded]);
 
   /** v2.7.0 — engine results grouped per SERVER (the chips row in the
    *  drawer + the source sheet). Links arrive quality-sorted, so a
@@ -1053,6 +1087,9 @@ export const PlayerScreen = ({
         {
           link: option.link,
           headers: linkHeaders(option.link),
+          // v1.0.12 — a rung row pins its height ON THE MASTER (the
+          // v1.0.10 law) instead of swapping the link.
+          ...(option.pinHeight ? { pinHeight: option.pinHeight } : {}),
         },
         { silent: true },
       );

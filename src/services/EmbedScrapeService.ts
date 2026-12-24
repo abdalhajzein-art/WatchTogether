@@ -64,8 +64,18 @@ export type EmbedSlotResolver = (
 ) => Promise<EmbedScrapeResult>;
 
 /** Hard cap for a single embed scrape — the registry gives a provider 45s;
- * staying below it keeps the provider status honest ("done" vs "error"). */
+ * staying below it keeps the provider status honest ("done" vs "error").
+ *
+ * v1.0.12 — vidfast is measured at 30–60s COLD (the «فيدفاست جيد ولكن
+ * تأخر جدا» report, confirmed live: an ad playlist (afc7d47f/*) plays
+ * FIRST, then the _protection/v3 sections + POST handshake, and only
+ * THEN the real master.m3u8 exists on the wire — ~35s on a clean
+ * session). The old flat 24s cap killed the lane exactly one breath
+ * before the master landed, so the app "discovered" vidfast only when
+ * re-resolving minutes later. vidfast now rides its OWN cap (42s, still
+ * under the registry's 45s budget); every other server keeps 24s. */
 export const EMBED_SCRAPE_CAP_SECONDS = 24;
+export const EMBED_SCRAPE_CAP_VIDFAST_SECONDS = 42;
 
 /** Page-load allowance ABOVE the scrape cap before the queue gives up on a
  * slot that never even reached onLoadEnd (dead domain, stalled network). */
@@ -104,12 +114,16 @@ const contentKeyOf = (req: EmbedScrapeRequest): string =>
   `${req.season ?? 'x'}:${req.episode ?? 'x'}`;
 
 const scrapeTimeoutFor = (server: EmbedServerConfig): number => {
+  const cap =
+    server.id === 'vidfast'
+      ? EMBED_SCRAPE_CAP_VIDFAST_SECONDS
+      : EMBED_SCRAPE_CAP_SECONDS;
   const raw = server.scraperTimeoutSeconds;
   const configured =
     typeof raw === 'number' && Number.isFinite(raw) && raw > 0
       ? raw
-      : EMBED_SCRAPE_CAP_SECONDS;
-  return Math.min(configured, EMBED_SCRAPE_CAP_SECONDS);
+      : cap;
+  return Math.min(configured, cap);
 };
 
 /** Dispatch one queued entry to a free slot (FIFO = priority order: the

@@ -7,7 +7,7 @@
         "tv_url_pattern": null,
         "movie_alias": null,
         "tv_alias": null,
-        "scraper_timeout_seconds": 30
+        "scraper_timeout_seconds": 42
     },
     {
         "id": "rive",

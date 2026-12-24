@@ -123,6 +123,11 @@ export interface EngineQualityOption {
   id: string;
   label: string;
   link: ExtractorLink;
+  /** v1.0.12 — a LADDER RUNG row (a peeked `ladderHeights` entry): the
+   *  master stays the source and this height is PINNED on it at mount
+   *  (`pinHeight` on the source object, the v1.0.10 law — never the
+   *  child playlist, which drops demuxed AUDIO groups). */
+  pinHeight?: number;
 }
 
 /** v2.7.0 — one server's slice of the engine results, for the chips row

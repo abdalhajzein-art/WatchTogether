@@ -78,7 +78,7 @@ const DEFAULT_EMBED_SERVERS: Array<EmbedServerConfig & { priority: number }> = [
     id: 'vidfast',
     name: 'VidFast',
     url: 'https://vidfast.vc',
-    scraperTimeoutSeconds: 30,
+    scraperTimeoutSeconds: 42,
     priority: 12,
   },
   {
