@@ -507,6 +507,12 @@ const STRINGS = {
   'src.diag.copy': { ar: 'نسخ التقرير', en: 'Copy report' },
   'src.diag.copied': { ar: 'نُسخ التقرير', en: 'Report copied' },
   'src.diag.statusError': { ar: 'خطأ', en: 'error' },
+  // v1.0.6 — the last-resort quarantine note: a lane withheld because a
+  // higher-priority wave already captured the episode.
+  'src.diag.quarantined': {
+    ar: 'حُجِز {lanes}: موجة أعلى أولوية التقطت هذه الحلقة',
+    en: '{lanes} withheld: a higher-priority lane captured this episode',
+  },
 
   // ------------------------------------------------- host hand-off (v3.4.0)
   'player.hostPicking': {

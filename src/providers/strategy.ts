@@ -177,6 +177,43 @@ export const strategyWaveFor = (
 };
 
 /**
+ * v1.0.6 — THE LAST-RESORT CAPTURE LAW (the سلمى E88 report:
+ * `عرب سيد: 1 · Dailymotion: 0 · YouTube: 2`).
+ *
+ * The user's directive (2026-12-24): the wave order — عرب سيد،
+ * Dailymotion، YouTube — is an intentional CAPTURE QUARANTINE, not a
+ * preference ranking: «لمنع يوتيوب من التقاط محتوى وهمي يحتوي نفس
+ * الاسم، لأن يوتيوب لا يملكه أصلاً». A lower wave must never take
+ * the episode while a higher wave already has it.
+ *
+ * THE HOLE THE REPORT EXPOSED: the walk's wave gate asked "is the
+ * earlier lane's link HEALTHY right now?" (a 4.5s ranged-GET probe),
+ * not "does the earlier lane HAVE the episode?". A slow-first-byte CDN
+ * — normal on Arab ISPs, and exactly what E88 lived: the lane's own
+ * trace said `resolve=ok:S1E88 watch=ok links=1` while the probe kept
+ * timing out — read wave 1 as empty, the walk descended to wave 3, and
+ * YouTube's same-name bait uploads (v1.0.3: real title, real episode
+ * number, real cover, different video) captured the episode BESIDE the
+ * good عرب سيد link. E85's CDN answered on the wave-2 re-probe, so its
+ * walk ended one gate earlier and YouTube stayed shut — pure probe luck
+ * decided the quarantine, episode by episode.
+ *
+ * THE LAW: a provider in this tier opens ONLY when every earlier wave
+ * found NOTHING — zero links, not zero *verified-healthy* links. A
+ * real-but-slow link is the player's problem (the failover walk and
+ * the rescue leg own playback recovery); a fake-but-plausible identity
+ * is nobody's — no metadata gate can tell them apart (v1.0.3). The
+ * guaranteed-playback law keeps its teeth for the tiers whose content
+ * is TRUSTED (wave 2's official Dailymotion uploads still open behind
+ * a dead عرب سيد link) — only the content-BLIND identity tier is
+ * quarantined this hard, because only it can pass every gate and
+ * still be the wrong video.
+ */
+export const capturesOnlyWhenEarlierWavesFoundNothing = (
+  provider: Provider,
+): boolean => provider.id === 'youtube';
+
+/**
  * v2.8.0 — per-provider wall-clock budget. The fleet default (45s) was
  * tuned for site scrapes; two legs need their own, measured live:
  *

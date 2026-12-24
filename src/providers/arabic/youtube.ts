@@ -326,6 +326,18 @@ export interface YoutubeTrace {
 let lastYoutubeTrace: YoutubeTrace | null = null;
 export const getYoutubeTrace = (): YoutubeTrace | null => lastYoutubeTrace;
 
+/**
+ * v1.0.6 — the registry clears every lane's trace at the START of each
+ * walk. A lane the last-resort quarantine kept shut (strategy.ts →
+ * capturesOnlyWhenEarlierWavesFoundNothing) never runs, and its trace
+ * must read "not run" in the source report — NOT the previous
+ * episode's stale `results/matched/identities` counters, which would
+ * claim YouTube searched THIS episode when it never did.
+ */
+export const resetYoutubeTrace = (): void => {
+  lastYoutubeTrace = null;
+};
+
 const isArabicName = (value: string): boolean => /[\u0600-\u06FF]/.test(value);
 
 /** Heal a Latin-only name list with TMDB's Arabic title (v3.7.7 law). */

@@ -131,6 +131,29 @@ export const setArabseedResolve = (verdict: string): void => {
   trace({ resolve: verdict });
 };
 
+/**
+ * v1.0.6 — the registry clears the trace at the START of each walk, so
+ * a lane that never runs (foreign content, or a walk that ended before
+ * the lane's wave) reads "not run" in the source report instead of the
+ * PREVIOUS episode's verdicts. The lane repopulates every field as it
+ * runs, exactly as before.
+ */
+export const resetArabseedTrace = (): void => {
+  arabseedTrace = {
+    at: 0,
+    query: null,
+    searchHost: null,
+    search: null,
+    solve: null,
+    lane: null,
+    matched: 0,
+    load: null,
+    resolve: null,
+    watch: null,
+    links: 0,
+  };
+};
+
 const trace = (patch: Partial<ArabseedTrace>): void => {
   arabseedTrace = { ...arabseedTrace, ...patch, at: Date.now() };
 };

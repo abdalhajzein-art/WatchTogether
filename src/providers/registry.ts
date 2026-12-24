@@ -14,13 +14,18 @@
 import { hydrateCookieJar } from './http';
 import { arabicProviders } from './arabic';
 import {
+  resetArabseedTrace,
   setArabseedMatched,
   setArabseedResolve,
 } from './arabic/arabseed';
+import { resetYoutubeTrace } from './arabic/youtube';
 import { englishProviders } from './english';
 import { getFlixQuestProviders } from './english/flixquest';
 import { getEmbedServerProviders } from './embedServers';
-import { getOpenHostProviders } from './arabic/openHosts';
+import {
+  getOpenHostProviders,
+  resetOpenHostDiagnostics,
+} from './arabic/openHosts';
 import {
   fetchTmdbTitles,
   findProviderMatches,
@@ -30,6 +35,7 @@ import {
 } from './tmdbBridge';
 import { applyOverrides, loadRemoteConfig } from './remoteConfig';
 import {
+  capturesOnlyWhenEarlierWavesFoundNothing,
   isArabicOriginContent,
   providerTimeoutMs,
   strategyWaveFor,
@@ -110,8 +116,8 @@ export const resetActiveProviders = (): void => {
 };
 
 /**
- * Test seam (scripts/test-staged-flush-v105.ts): inject a synthetic
- * provider fleet. The staged-flush race needs fake providers with
+ * Test seam (scripts/test-last-resort-v106.ts): inject a synthetic
+ * provider fleet. The wave-quarantine races need fake providers with
  * millisecond-precise latencies — the real fleet answers in seconds and
  * touches the network. Passing `null` restores the normal assembly.
  */
@@ -143,6 +149,22 @@ export const setGateProbeForTests = (
 ): void => {
   gateProbe = probe;
 };
+
+/**
+ * v1.0.6 — THE LAST-RESORT QUARANTINE NOTE, for the source report: the
+ * lanes the walk kept shut because an earlier wave already captured the
+ * episode (strategy.ts → capturesOnlyWhenEarlierWavesFoundNothing).
+ * Lives for exactly one walk — the next resolveAllLinks starts it fresh
+ * — and SourceDiagnostics renders it so the next field report separates
+ * «يوتيوب لم يُفتح أصلاً» from «يوتيوب فُتح ولم يجد».
+ */
+export interface QuarantinedLane {
+  providerId: string;
+  providerName: string;
+}
+let lastQuarantinedLanes: QuarantinedLane[] = [];
+export const getLastQuarantinedLanes = (): QuarantinedLane[] =>
+  lastQuarantinedLanes;
 
 const makeProgress = (
   provider: Provider,
@@ -457,6 +479,18 @@ export const resolveAllLinks = async (
     opts.onLink?.(link, sortLinks(dedupeLinks([...links]), opts.userLang ?? 'ar'));
   };
 
+  // v1.0.6 — FRESH DIAGNOSTICS PER WALK. Each lane repopulates its own
+  // trace as it runs; a lane that never runs in THIS walk (skipped by
+  // the strategy, or held shut by the last-resort quarantine below)
+  // must read "not run" in the source report — not the PREVIOUS
+  // episode's stale counters, which would claim the lane searched this
+  // episode when it never did (the E85 report's `identities=1` next to
+  // `YouTube: 0` was exactly this class of confusion).
+  resetArabseedTrace();
+  resetYoutubeTrace();
+  resetOpenHostDiagnostics();
+  lastQuarantinedLanes = [];
+
   emitProgress();
 
   // ── v3.8.0 — HEDGED WAVES (the «التبديل بين الموجات بطيء جدا» fix) ──
@@ -475,6 +509,12 @@ export const resolveAllLinks = async (
   // background search on the happy path; a slow/struggling wave 1 is
   // exactly the case the prep pays for. A wave that fails fast (before
   // the delay) runs the next lane live exactly as before.
+  //
+  // v1.0.6 — the hedge never stages a lane whose wave cannot open: the
+  // last-resort tier stays un-staged while an earlier wave already
+  // captured the episode (see the quarantine law below), so no search
+  // is burned and no trace counters accumulate for a lane that can
+  // never surface.
   const stagedRuns = new Map<string, Promise<void>>();
   const stagedBuckets = new Map<string, ExtractorLink[]>();
   const stagedStatus = new Map<string, ProviderStatus>();
@@ -488,23 +528,21 @@ export const resolveAllLinks = async (
   // RUNNING in the background — its late links still surface through
   // `onLink` (progressive UI) — the walk's early exit never drops them.
   //
-  // v1.0.5 — THE STAGED-FLUSH LAW (the سلمى E85 report: `identities=1`
-  // vs `YouTube: 0`). The sentence above was TRUE for live runs but a
-  // LIE for staged ones: a hedged lane's links land in its private
-  // bucket and were adopted ONLY when the walk officially entered that
-  // provider's wave. When an earlier wave's gate re-probe finally
-  // answered healthy, the walk ended with the staged bucket still
-  // pending — and the bucket's links were dropped on the floor, uncounted
-  // and invisible, while the provider's own trace honestly counted them
-  // (the report contradiction). The race decided it: E85's slow عرب سيد
-  // CDN answered healthy at wave 2's gate → YouTube's staged identity
-  // vanished; E88's never did → the walk entered wave 3 → both survived.
-  // Every staged lane now FLUSHES into the live list when it completes
-  // without its wave being entered — links, counters and status surface
-  // through the same progressive `onLink` stream, exactly like a live
-  // run that outlived its budget. For Arabic content the flushed
-  // YouTube identities stay MANUAL picks (the v1.0.3 law is applied by
-  // the screens' autoPlayableLinks, not by this list).
+  // v1.0.6 — THE LAST-RESORT CAPTURE LAW (strategy.ts →
+  // capturesOnlyWhenEarlierWavesFoundNothing; the سلمى E88 report:
+  // `عرب سيد: 1 · Dailymotion: 0 · YouTube: 2`). The health gate above
+  // is the GUARANTEED-PLAYBACK law and stays for TRUSTED tiers: a dead
+  // عرب سيد link honestly falls through to Dailymotion's official
+  // uploads. But the CONTENT-BLIND identity tier (YouTube) is quarantined
+  // harder: its wave opens ONLY when every earlier wave found NOTHING —
+  // zero links, not zero *verified-healthy* ones. E88's عرب سيد lane
+  // said `resolve=ok watch=ok links=1` while the 4.5s probe kept timing
+  // out on the slow CDN, so the walk read wave 1 as empty and YouTube's
+  // same-name bait identities captured the episode beside the real link
+  // (v1.0.3's fake-upload class — no metadata gate can tell them apart).
+  // From now on a real-but-slow capture ends the walk; playback
+  // recovery stays where it belongs, in the player's failover walk and
+  // rescue leg.
   const runOne = async (provider: Provider, staged = false) => {
     // Staged lanes are INVISIBLE: their links bucket up and their
     // progress lives in stagedStatus, never in the shared progress map —
@@ -613,8 +651,9 @@ export const resolveAllLinks = async (
   // v3.8.0 — but the NEXT wave's search now PRE-RUNS (staged) while the
   // current wave resolves, so switching waves no longer waits for the
   // next lane's search from scratch.
+  // v1.0.6 — and the last-resort tier NEVER opens behind an earlier
+  // wave's capture, healthy or not (the quarantine law above).
   const waves: StrategyWave[] = [1, 2, 3];
-  let walkEndedHealthy = false;
   let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHedge = (): void => {
     if (hedgeTimer) clearTimeout(hedgeTimer);
@@ -626,6 +665,28 @@ export const resolveAllLinks = async (
     );
     if (!waveProviders.length) continue;
 
+    // v1.0.6 — THE LAST-RESORT CAPTURE QUARANTINE, at the wave's door.
+    // `links` can only hold captures from waves that already RAN (staged
+    // lanes bucket privately, later waves never started), so ANY link
+    // here means an earlier wave owns this episode. The content-blind
+    // tier stays shut behind it — the E88 report's `عرب سيد: 1 ·
+    // YouTube: 2` shape becomes impossible — and the note records the
+    // withheld lane for the source report.
+    if (
+      links.length > 0 &&
+      waveProviders.every(capturesOnlyWhenEarlierWavesFoundNothing)
+    ) {
+      // A pending hedge for this wave can never surface now.
+      clearHedge();
+      for (const p of waveProviders) {
+        lastQuarantinedLanes.push({
+          providerId: p.id,
+          providerName: p.name,
+        });
+      }
+      continue; // this wave never runs; no wave after it can exist
+    }
+
     // Arm the next wave's background prep. The timer is cleared when the
     // NEXT wave officially starts (its providers go live) — a walk that
     // ends before the delay never burns the prep at all.
@@ -635,7 +696,15 @@ export const resolveAllLinks = async (
       const nextProviders = participants.filter(
         (p) => waveOfProvider(p) === nextWave,
       );
-      if (nextProviders.length) {
+      // v1.0.6 — never pre-burn a quarantined tier's search either: while
+      // an earlier wave already captured the episode, the staged run
+      // could never surface, so the hedge stays disarmed (no wasted 20s
+      // YouTube search, no trace counters for a lane that never
+      // officially ran).
+      const nextWaveQuarantined =
+        links.length > 0 &&
+        nextProviders.every(capturesOnlyWhenEarlierWavesFoundNothing);
+      if (nextProviders.length && !nextWaveQuarantined) {
         hedgeTimer = setTimeout(() => {
           hedgeTimer = null;
           for (const p of nextProviders) {
@@ -689,7 +758,6 @@ export const resolveAllLinks = async (
         if (healthy) break;
       }
       if (healthy) {
-        walkEndedHealthy = true;
         break;
       }
       // All dead so far → the next wave runs (a worse-but-alive source
@@ -698,47 +766,35 @@ export const resolveAllLinks = async (
   }
   clearHedge();
 
-  // v1.0.5 — THE STAGED-FLUSH (see runOne's doc above). Every staged
-  // run whose wave was never entered surfaces its bucket now or the
-  // moment it completes: the walk's early exit must never drop links a
-  // lane already paid for. Awaiting here would stall the return on a
-  // 20–60s background search, so the flush rides a continuation — the
-  // screens' progressive `onLink` stream picks the late rows up exactly
-  // like a budget-exceeded live lane's late links always have.
-  for (const [stagedId, stagedRun] of stagedRuns) {
-    if (adoptedProviders.has(stagedId)) continue;
-    const provider = participants.find((p) => p.id === stagedId);
-    if (!provider) continue;
-    void stagedRun
-      .catch(() => null)
-      .then(() => {
-        if (adoptedProviders.has(stagedId)) return;
-        adoptedProviders.add(stagedId);
-        const bucket = stagedBuckets.get(stagedId) ?? [];
-        for (const link of bucket) pushLink(provider, link);
-        const current = progress.get(stagedId);
-        if (current) {
-          current.status = stagedStatus.get(stagedId) ?? 'done';
-        }
-        emitProgress();
-      });
-  }
+  // v1.0.6 — THE STAGED-BUCKET LAW (REPEALS v1.0.5's staged-flush).
+  // A staged lane's bucket surfaces ONLY when the walk officially enters
+  // its wave (adoptStaged above); a bucket whose wave was never entered
+  // is DROPPED, on purpose. v1.0.5 flushed those buckets into the live
+  // list («الهوية المكتشفة لا تختفي»), which is exactly backwards for
+  // the user's quarantine: the E85 report's `identities=1 / YouTube: 0`
+  // shape was the law WORKING — عرب سيد answered, so YouTube's staged
+  // finds were correctly withheld — and flushing them guaranteed every
+  // hedge-touched episode a pair of same-name bait rows (the E88 shape,
+  // then on EVERY episode the hedge reached). The trace vs providers
+  // "contradiction" is honest by design: the trace counts what the lane
+  // SEARCHED, the providers line counts what the walk let surface, and
+  // the quarantine note (getLastQuarantinedLanes) names the withheld
+  // lane in the report so the two can never be confused again.
 
-  if (walkEndedHealthy) {
-    // The walk ended early on a healthy link — providers that never ran
-    // (wave 2 behind a live wave 1) must not leave the "X/N searched"
-    // counter stuck mid-count forever: mark them done. Their late links
-    // still surface through `onLink`; if the healthy link dies at
-    // playback, the player's rescue leg re-runs the never-run providers
-    // explicitly (runYoutubeRescue in PlayerScreen).
-    for (const p of participants) {
-      const current = progress.get(p.id);
-      if (current && current.status === 'idle') {
-        current.status = 'done';
-      }
+  // The walk is over — a healthy exit, a quarantined tier, or all waves
+  // run — and providers that never ran must not leave the "X/N
+  // searched" counter stuck mid-count forever: mark them done. Their
+  // late links still surface through `onLink` (a budget-exceeded lane
+  // keeps running in the background); if the chosen link dies at
+  // playback, the player's rescue leg re-runs the never-run providers
+  // explicitly (runYoutubeRescue in PlayerScreen).
+  for (const p of participants) {
+    const current = progress.get(p.id);
+    if (current && current.status === 'idle') {
+      current.status = 'done';
     }
-    emitProgress();
   }
+  emitProgress();
 
   return {
     links: sortLinks(dedupeLinks(links), opts.userLang ?? 'ar'),

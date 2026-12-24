@@ -11,6 +11,7 @@ import { getYoutubeTrace } from '@/src/providers/arabic/youtube';
 import { getYoutubeNativeTrace } from '@/src/providers/arabic/youtubeNative';
 import { getArabseedTrace } from '@/src/providers/arabic/arabseed';
 import { getOpenHostDiagnostics } from '@/src/providers/arabic/openHosts';
+import { getLastQuarantinedLanes } from '@/src/providers/registry';
 import type { ProviderProgress } from '@/src/providers/registry';
 
 interface SourceDiagnosticsProps {
@@ -52,6 +53,11 @@ export const SourceDiagnostics = ({
   // answered and the GATES rejected, while `(err=net)` says the request
   // never left the phone. Different bugs, same zero.
   const openHosts = getOpenHostDiagnostics();
+  // v1.0.6 — lanes the walk kept shut because an earlier wave captured
+  // the episode (the last-resort quarantine). Rendered so the next
+  // field report separates «يوتيوب لم يُفتح أصلاً» (this note) from
+  // «يوتيوب فُتح ولم يجد» (a real trace with matched=0).
+  const quarantined = getLastQuarantinedLanes();
 
   const arabseedLine = useMemo(() => {
     if (!arabseed) return null;
@@ -172,6 +178,11 @@ export const SourceDiagnostics = ({
       `WatchTogether source report`,
       context ? `title: ${context}` : null,
       `providers: ${providerLine || '-'}`,
+      quarantined.length
+        ? `quarantine: ${quarantined
+            .map((q) => providerDisplayName(q.providerId, q.providerName))
+            .join(', ')} — withheld, a higher-priority lane captured this episode`
+        : null,
       trace
         ? `youtube.names: ${trace.names.join(' | ')}`
         : 'youtube: not run',
@@ -225,7 +236,7 @@ export const SourceDiagnostics = ({
       arabseedLine,
     ].filter(Boolean);
     return lines.join('\n');
-  }, [context, providerLine, trace, arabseedLine]);
+  }, [context, providerLine, trace, arabseedLine, quarantined]);
 
   const share = () => {
     void Share.share({ message: report }).catch(() => {});
