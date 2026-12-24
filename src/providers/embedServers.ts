@@ -63,8 +63,24 @@ interface RemoteEmbedServerJson {
  *   cinejoy — cinejoy.pk   (cinejoy.to 301s here)
  *   videasy — player.videasy.net (redirects to the family's current domain)
  *   cineplay — kept in the list for reference, disabled by default (dead).
+ *
+ * v1.0.11 — «فيدفاست أولاً» (the Lucy report: «طبعا فيدلينك ماعم بقدم
+ *   شي، لكن فيدفاست جيد ولكن تأخر جدا الى ان اكتشف التطبيق وجود
+ *   فيدفاست»): VidFast leads the fleet — its scrape answers with the
+ *   COMPLETE ladder (2160–480) while it used to sit fourth in the
+ *   2-slot queue and land ~40s late. VidLink is RETIRED: the scrape
+ *   answers but the stream never plays («ماعم بقدم شي») — restore it
+ *   in servers/list.json + here (and flip providers.json) if the
+ *   family ever revives.
  */
 const DEFAULT_EMBED_SERVERS: Array<EmbedServerConfig & { priority: number }> = [
+  {
+    id: 'vidfast',
+    name: 'VidFast',
+    url: 'https://vidfast.vc',
+    scraperTimeoutSeconds: 30,
+    priority: 12,
+  },
   {
     id: 'rive',
     name: 'Rive',
@@ -75,27 +91,11 @@ const DEFAULT_EMBED_SERVERS: Array<EmbedServerConfig & { priority: number }> = [
     priority: 10,
   },
   {
-    id: 'vidlink',
-    name: 'VidLink',
-    url: 'https://vidlink.pro',
-    movieUrlPattern: '{url}/movie/{tmdbId}?autoplay=true',
-    tvUrlPattern: '{url}/tv/{tmdbId}/{season}/{episode}?autoplay=true',
-    scraperTimeoutSeconds: 30,
-    priority: 10,
-  },
-  {
     id: 'vidsrc',
     name: 'VidSrc',
     url: 'https://vidsrc.to',
     movieUrlPattern: '{url}/embed/movie/{tmdbId}?autoplay=true',
     tvUrlPattern: '{url}/embed/tv/{tmdbId}/{season}/{episode}?autoplay=true',
-    scraperTimeoutSeconds: 30,
-    priority: 9,
-  },
-  {
-    id: 'vidfast',
-    name: 'VidFast',
-    url: 'https://vidfast.vc',
     scraperTimeoutSeconds: 30,
     priority: 9,
   },

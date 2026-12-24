@@ -47,11 +47,19 @@ const DEFAULTS: RemoteProviderOverride[] = [
   //   content (see src/providers/strategy.ts): every `embed:*` server
   //   below is field-verified alive (2026-12, real embed URLs probed).
   //   Kill-switch any of them from here without a release.
+  // v1.0.11 — «فيدفاست أولاً» (the Lucy field report: «طبعا فيدلينك
+  //   ماعم بقدم شي، لكن فيدفاست جيد ولكن تأخر جدا الى ان اكتشف
+  //   التطبيق وجود فيدفاست»). VidFast carried the complete ladder
+  //   (2160–480) but sat FOURTH in the 2-slot scrape queue behind
+  //   rive/vidlink/vidsrc, so its healthy link landed ~40s late. It now
+  //   leads the fleet (12, above rive's 10). VidLink is kill-switched
+  //   OFF — its scrape answers but the stream never plays; one flip
+  //   here (or in providers.json) brings it back if it ever revives.
   { id: 'vidrock', enabled: true, priority: 9 },
+  { id: 'embed:vidfast', enabled: true, priority: 12 },
   { id: 'embed:rive', enabled: true, priority: 10 },
-  { id: 'embed:vidlink', enabled: true, priority: 10 },
+  { id: 'embed:vidlink', enabled: false },
   { id: 'embed:vidsrc', enabled: true, priority: 9, mainUrl: 'https://vidsrc.to' },
-  { id: 'embed:vidfast', enabled: true, priority: 9 },
   { id: 'embed:cinejoy', enabled: true, priority: 8, mainUrl: 'https://cinejoy.pk' },
   { id: 'embed:cinesrc', enabled: true, priority: 7 },
   { id: 'embed:videasy', enabled: true, priority: 6, mainUrl: 'https://player.videasy.net' },

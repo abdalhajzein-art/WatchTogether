@@ -77,11 +77,11 @@ let activeProviders: Provider[] | null = null;
 
 /**
  * The static list plus every enabled external server (the v2.7.0 embed
- * lane: Rive, VidLink, VidSrc, VidFast, CineJoy, CineSrc, Videasy,
- * ScreenScape + the user's custom servers) and every enabled FlixQuest
- * provider (the legacy "foreign servers": Rive, VidLink, VidSrc, CineJoy…).
- * They are ordinary providers now — same flat list, same quality sort,
- * same remote config.
+ * lane: VidFast first since v1.0.11, then Rive, VidSrc, CineJoy, CineSrc,
+ * Videasy, ScreenScape + the user's custom servers — VidLink retired
+ * v1.0.11: scrape answered, stream never played) and every enabled
+ * FlixQuest provider (the legacy "foreign servers"). They are ordinary
+ * providers now — same flat list, same quality sort, same remote config.
  */
 export const getActiveProviders = async (): Promise<Provider[]> => {
   if (activeProviders) return activeProviders;

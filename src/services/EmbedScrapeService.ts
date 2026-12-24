@@ -1,9 +1,11 @@
 /**
  * EmbedScrapeService — the playback-side scrape scheduler (v2.7.0).
  *
- * The provider engine's new "embed server" lane (Rive, VidLink, VidSrc,
- * VidFast, CineJoy, CineSrc, Videasy, ScreenScape, plus the user's own
- * custom servers) extracts a real stream URL from an embed page through
+ * The provider engine's "embed server" lane (VidFast first since v1.0.11,
+ * then Rive, VidSrc, CineJoy, CineSrc, Videasy, ScreenScape, plus the
+ * user's own custom servers — VidLink retired v1.0.11: its scrape
+ * answered but the stream never played) extracts a real stream URL from
+ * an embed page through
  * the same battle-tested hidden `WebViewScraper` the download resolver
  * has always used. This module is the QUEUE and CONTRACT between that
  * engine lane and the root-level `EmbedScrapeHost` that actually mounts
