@@ -336,6 +336,7 @@ const makeEmbedProvider = (
       // the URL height hint; total silence keeps today's Auto shape.
       let quality = 0;
       let ladderMinHeight: number | undefined;
+      let ladderHeights: number[] | undefined;
       let nameSuffix = '';
       if (type === 'hls') {
         const peek = await peekHlsQuality(result.videoUrl, headers).catch(
@@ -344,6 +345,12 @@ const makeEmbedProvider = (
         if (peek) {
           quality = peek.maxHeight;
           if (peek.rungs > 1) ladderMinHeight = peek.minHeight;
+          // v1.0.10 — the whole ladder rides the link so the quality
+          // sheet can offer its LOW rungs as rows (the «الجودات
+          // المنخفضة ايضا» report: Lucy's Nova carried 360 all along).
+          if (peek.rungs > 1 && peek.heights.length) {
+            ladderHeights = peek.heights;
+          }
           nameSuffix =
             peek.rungs > 1
               ? ` · ${peek.minHeight}–${peek.maxHeight}p`
@@ -366,6 +373,7 @@ const makeEmbedProvider = (
         // read: the ladder then appears in-player once it starts).
         quality,
         ...(ladderMinHeight != null ? { ladderMinHeight } : {}),
+        ...(ladderHeights != null ? { ladderHeights } : {}),
         referer: server.url,
         headers,
         language: 'en',

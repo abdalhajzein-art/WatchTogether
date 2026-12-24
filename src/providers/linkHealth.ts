@@ -38,6 +38,65 @@ import { PROVIDER_UA } from './http';
 const PROBE_TIMEOUT_MS = 4_500;
 
 /**
+ * v1.0.10 — the deep HLS chain's own budget. Three small round trips
+ * (master → child playlist → first-segment headers) replace what a
+ * FALSE-HEALTHY verdict used to cost: a full ExoPlayer mount that
+ * stalls ~10–20s before erroring, once per corpse, seven or eight
+ * mounts in a row on a 13-candidate foreign list (the «سبع أو ثماني
+ * محاولات… أليست مبالغة؟» report). Slightly above the file probe's
+ * 4.5s and still far below the mount it prevents; a chain that cannot
+ * finish in 6s is UNKNOWN (timeout), and the v3.8.2 laws answer it
+ * exactly as before.
+ */
+const HLS_CHAIN_TIMEOUT_MS = 6_000;
+
+// ── v1.0.10 — THE DEEP HLS CHAIN (playlist-shape helpers) ───────────
+// All pure; the XHR stages themselves live inside the probe promise
+// (they close over `finish` / `done`).
+
+/** Absolute-URI resolution against a base (playlist) URL. */
+const resolveAgainst = (raw: string, base: string): string => {
+  try {
+    return new URL(raw, base).toString();
+  } catch {
+    return raw;
+  }
+};
+
+/** First non-comment, non-empty line at or after `from`. */
+const firstMediaLine = (lines: string[], from: number): string | null => {
+  for (let i = from; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || t.startsWith('#')) continue;
+    return t;
+  }
+  return null;
+};
+
+/** The first variant's child-playlist URI in a MASTER playlist. */
+const firstVariantUri = (lines: string[]): string | null => {
+  const i = lines.findIndex((l) => l.trim().startsWith('#EXT-X-STREAM-INF'));
+  if (i < 0) return null;
+  return firstMediaLine(lines, i + 1);
+};
+
+/** The first segment URI in a MEDIA playlist (its first bare line). */
+const firstSegmentUri = (lines: string[]): string | null =>
+  firstMediaLine(lines, 0);
+
+const isMasterPlaylist = (body: string): boolean =>
+  /#EXT-X-STREAM-INF/i.test(body);
+
+/** A stage failure that is a definitive corpse (vs a network unknown). */
+interface StageError extends Error {
+  definitive: boolean;
+}
+const stageError = (definitive: boolean): StageError =>
+  Object.assign(new Error(definitive ? 'probe-dead' : 'probe-unknown'), {
+    definitive,
+  }) as StageError;
+
+/**
  * v2.8.0 — HONEST VERDICT CACHE. The v2.7.x cache stored one boolean per
  * URL for the WHOLE APP SESSION, and every negative — including a mere
  * 4.5s TIMEOUT — was final. Two field-fatal consequences, both
@@ -146,76 +205,256 @@ export interface ProbeVerdict {
   reason: 'ok' | 'dead' | 'timeout';
 }
 
-export const probeLinkDetailed = (link: ExtractorLink): Promise<ProbeVerdict> =>
+export const probeLinkDetailed = (link: ExtractorLink): Promise<ProbeVerdict> => {
+  const { url } = link;
+  // v4.3.0 — YouTube identities are not media files: there is nothing
+  // to range-probe. PlayerCore resolves them to a real HTTP(S) URL and
+  // reports readiness through ExoPlayer's own onLoad/onError events.
+  // Local/offline files keep their existing "already healthy" shortcut.
+  if (link.type === 'youtube' || !/^https?:\/\//i.test(url)) {
+    return Promise.resolve({ ok: true, reason: 'ok' });
+  }
+  const cached = cachedVerdict(url);
+  if (cached !== undefined) {
+    return Promise.resolve({ ok: cached, reason: cached ? 'ok' : 'dead' });
+  }
+  // v1.0.10 — IN-FLIGHT DEDUP. The auto-play race, the walk's verdict
+  // round, and the engine's tier gate all probe the SAME urls at the
+  // same moment; each used to open its own XHR. A shared in-flight
+  // promise keeps the wire traffic to one chain per url while any of
+  // them is pending (the walk's one-round probeFirstHealthy — see
+  // PlayerScreen — now sees the race's own promises, not duplicates).
+  const existing = inflight.get(url);
+  if (existing) return existing;
+  const probe = startProbe(link);
+  inflight.set(url, probe);
+  const clearInflight = () => {
+    if (inflight.get(url) === probe) inflight.delete(url);
+  };
+  probe.then(clearInflight, clearInflight);
+  return probe;
+};
+
+/** The live XHR work. Only reached through the dedup above. */
+const startProbe = (link: ExtractorLink): Promise<ProbeVerdict> =>
   new Promise((resolve) => {
     const { url } = link;
-    // v4.3.0 — YouTube identities are not media files: there is nothing
-    // to range-probe. PlayerCore resolves them to a real HTTP(S) URL and
-    // reports readiness through ExoPlayer's own onLoad/onError events.
-    // Local/offline files keep their existing "already healthy" shortcut.
-    if (link.type === 'youtube' || !/^https?:\/\//i.test(url)) {
-      resolve({ ok: true, reason: 'ok' });
-      return;
-    }
-    const cached = cachedVerdict(url);
-    if (cached !== undefined) {
-      resolve({ ok: cached, reason: cached ? 'ok' : 'dead' });
-      return;
-    }
-
     const isHls = link.type === 'hls';
     let done = false;
-    const xhr = new XMLHttpRequest();
+    const requestHeaders = (
+      extra: Record<string, string> = {},
+    ): Record<string, string> => ({
+      ...linkHeaders(link),
+      'User-Agent': PROVIDER_UA,
+      ...extra,
+    });
     // `reason` keeps the timeout verdict OUT of the cache ('timeout' —
     // unknown, re-verdict next time) while definitive answers cache.
     const finish = (ok: boolean, reason: 'ok' | 'dead' | 'timeout') => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try {
-        xhr.abort();
-      } catch {
-        // already complete — nothing to abort
-      }
       settle(url, ok, reason !== 'timeout', () => resolve({ ok, reason }));
     };
-    const timer = setTimeout(() => finish(false, 'timeout'), PROBE_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => finish(false, 'timeout'),
+      isHls ? HLS_CHAIN_TIMEOUT_MS : PROBE_TIMEOUT_MS,
+    );
 
+    // ── v1.0.10 — THE DEEP HLS CHAIN ────────────────────────────────
+    // The old probe verdicted an HLS link at its MASTER playlist: a CDN
+    // that serves the master while its SEGMENTS are corpses (deleted
+    // files, dead edges, token-mismatched children) answered "healthy",
+    // won the auto-play race, and ExoPlayer then failed on the mount —
+    // the false-healthy at the root of the 7–8 visible retries. The
+    // chain walks master → first child playlist → first segment headers
+    // BEFORE any player is mounted: "healthy" now means "the first
+    // media byte of the first segment of the first rung actually
+    // serves". Every definitive failure anywhere in the chain is a
+    // corpse ('dead'); a network error or the 6s budget running out is
+    // UNKNOWN ('timeout') — the v3.8.2 laws answer those unchanged.
+    const fetchPlaylist = (
+      target: string,
+    ): Promise<{ status: number; ct: string; body: string }> =>
+      new Promise((res, rej) => {
+        if (done) {
+          rej(stageError(false));
+          return;
+        }
+        const x = new XMLHttpRequest();
+        let stageSettled = false;
+        const bail = (e: unknown) => {
+          if (stageSettled) return;
+          stageSettled = true;
+          x.onreadystatechange = null;
+          x.onerror = null;
+          try {
+            x.abort();
+          } catch {
+            // already complete
+          }
+          rej(e as StageError);
+        };
+        x.onreadystatechange = () => {
+          if (stageSettled || done) return;
+          if (x.readyState !== 4) return; // DONE — playlists are tiny
+          stageSettled = true;
+          x.onreadystatechange = null;
+          x.onerror = null;
+          res({
+            status: x.status,
+            ct: x.getResponseHeader('content-type') ?? '',
+            body: String(x.responseText ?? ''),
+          });
+        };
+        x.onerror = () => bail(stageError(false));
+        try {
+          x.open('GET', target, true);
+          for (const [name, value] of Object.entries(requestHeaders())) {
+            x.setRequestHeader(name, value);
+          }
+          x.send(null);
+        } catch {
+          bail(stageError(false));
+        }
+      });
+
+    const probeSegment = (segUri: string): Promise<void> =>
+      new Promise((res, rej) => {
+        if (done) {
+          rej(stageError(false));
+          return;
+        }
+        const x = new XMLHttpRequest();
+        let stageSettled = false;
+        const bail = (e: unknown) => {
+          if (stageSettled) return;
+          stageSettled = true;
+          x.onreadystatechange = null;
+          x.onerror = null;
+          try {
+            x.abort();
+          } catch {
+            // already complete
+          }
+          rej(e as StageError);
+        };
+        x.onreadystatechange = () => {
+          if (stageSettled || done) return;
+          if (x.readyState !== 2) return; // HEADERS_RECEIVED — the verdict
+          // for a binary segment comes from status + content-type alone;
+          // abort before a single body byte buffers (the v2.6.26 law).
+          stageSettled = true;
+          x.onreadystatechange = null;
+          x.onerror = null;
+          const okStatus = x.status === 200 || x.status === 206;
+          const ct = x.getResponseHeader('content-type') ?? '';
+          const mediaOk = okStatus && isMediaBody(ct, '');
+          try {
+            x.abort();
+          } catch {
+            // already complete
+          }
+          if (mediaOk) res();
+          else rej(stageError(true));
+        };
+        x.onerror = () => bail(stageError(false));
+        try {
+          x.open('GET', segUri, true);
+          for (const [name, value] of Object.entries(
+            requestHeaders({ Range: 'bytes=0-2047' }),
+          )) {
+            x.setRequestHeader(name, value);
+          }
+          x.send(null);
+        } catch {
+          bail(stageError(false));
+        }
+      });
+
+    const runDeepChain = (): void => {
+      void (async () => {
+        try {
+          // Stage A — the link's own playlist (master or media).
+          const a = await fetchPlaylist(link.url);
+          if (a.status !== 200 && a.status !== 206) return finish(false, 'dead');
+          if (!isMediaBody(a.ct, a.body)) return finish(false, 'dead');
+          const aLines = a.body.split(/\r?\n/);
+          if (isMasterPlaylist(a.body)) {
+            const childRaw = firstVariantUri(aLines);
+            if (!childRaw) return finish(false, 'dead');
+            let childUri = resolveAgainst(childRaw, link.url);
+            // Stage B — the first variant's playlist (a nested master gets
+            // ONE more hop; deeper nesting is not a thing real CDNs do).
+            for (let hop = 0; hop < 2; hop++) {
+              const b = await fetchPlaylist(childUri);
+              if (b.status !== 200 && b.status !== 206) {
+                return finish(false, 'dead');
+              }
+              if (!isMediaBody(b.ct, b.body)) return finish(false, 'dead');
+              if (isMasterPlaylist(b.body)) {
+                const nextRaw = firstVariantUri(b.body.split(/\r?\n/));
+                if (!nextRaw) return finish(false, 'dead');
+                childUri = resolveAgainst(nextRaw, childUri);
+                continue;
+              }
+              // b is the media playlist: its first segment.
+              const segRaw = firstSegmentUri(b.body.split(/\r?\n/));
+              if (!segRaw) return finish(false, 'dead');
+              await probeSegment(resolveAgainst(segRaw, childUri));
+              return finish(true, 'ok');
+            }
+            return finish(false, 'dead'); // >2 hops of nested masters
+          }
+          // The link URL is itself a media playlist — first segment.
+          const segRaw = firstSegmentUri(aLines);
+          if (!segRaw) return finish(false, 'dead');
+          await probeSegment(resolveAgainst(segRaw, link.url));
+          return finish(true, 'ok');
+        } catch (e) {
+          const definitive =
+            (e as StageError | null)?.definitive === true;
+          if (!done) finish(false, definitive ? 'dead' : 'timeout');
+        }
+      })();
+    };
+
+    if (isHls) {
+      runDeepChain();
+      return;
+    }
+
+    // ── the direct-file lane (unchanged v2.6.26 behavior) ───────────
+    const xhr = new XMLHttpRequest();
     try {
       xhr.open('GET', url, true);
       const headers: Record<string, string> = {
         ...linkHeaders(link),
         'User-Agent': PROVIDER_UA,
-        ...(isHls ? {} : { Range: 'bytes=0-2047' }),
+        Range: 'bytes=0-2047',
       };
       for (const [name, value] of Object.entries(headers)) {
         xhr.setRequestHeader(name, value);
       }
       xhr.onreadystatechange = () => {
         if (done || xhr.readyState !== 2) return; // HEADERS_RECEIVED
-        const status = xhr.status;
         // The verdict for direct files comes from status + content-type
         // alone — abort before the body starts buffering. (See the module
         // doc: some CDNs answer a ranged GET with 200 + the whole file.)
-        if (isHls) {
-          const ct = xhr.getResponseHeader('content-type') ?? '';
-          if (ct.toLowerCase().includes('mpegurl')) {
-            finish(true, 'ok');
-            return;
-          }
-          // Playlist behind a wrong/opaque content-type — read the (small)
-          // body and look for the #EXTM3U signature.
-          xhr.onreadystatechange = () => {
-            if (done || xhr.readyState !== 4) return; // DONE
-            const okStatus = xhr.status === 200 || xhr.status === 206;
-            const bodyOk = okStatus && isMediaBody(ct, String(xhr.responseText ?? ''));
-            finish(bodyOk, bodyOk ? 'ok' : 'dead');
-          };
-          return;
-        }
+        const status = xhr.status;
         const okStatus = status === 200 || status === 206;
         const ct = xhr.getResponseHeader('content-type') ?? '';
         const mediaOk = okStatus && isMediaBody(ct, '');
+        // Detach BOTH handlers BEFORE abort() — RN dispatches the abort
+        // event synchronously, and a live onabort would finish(false,
+        // 'timeout') over the verdict this handler is about to give.
+        xhr.onreadystatechange = null;
+        xhr.onabort = null;
+        try {
+          xhr.abort();
+        } catch {
+          // already complete
+        }
         finish(mediaOk, mediaOk ? 'ok' : 'dead');
       };
       xhr.onerror = () => finish(false, 'timeout');
@@ -228,6 +467,9 @@ export const probeLinkDetailed = (link: ExtractorLink): Promise<ProbeVerdict> =>
       settle(url, false, false, () => resolve({ ok: false, reason: 'timeout' }));
     }
   });
+
+/** Shared in-flight probes by url (v1.0.10 dedup — see probeLinkDetailed). */
+const inflight = new Map<string, Promise<ProbeVerdict>>();
 
 /** Boolean view of the verdict (the pre-v3.8.2 signature, unchanged). */
 export const probeLink = (link: ExtractorLink): Promise<boolean> =>

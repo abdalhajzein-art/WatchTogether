@@ -434,7 +434,13 @@ export const PlayerScreen = ({
        */
       opts: { silent?: boolean } = {},
     ) => {
-      const uri = pick.variant?.uri ?? pick.link.url;
+      // v1.0.10 — THE RUNG PIN: a ladder-row pick (the sheet's LOW-rung
+      // rows) plays the MASTER — never the child playlist, which drops
+      // demuxed AUDIO groups — and carries the requested height on the
+      // source object. PlayerCore applies it once the ladder lands
+      // (selectedVideoTrack / maxBitRate); see pickRungForPin.
+      const pin = pick.pinHeight ?? 0;
+      const uri = pin > 0 ? pick.link.url : (pick.variant?.uri ?? pick.link.url);
       setActiveLinkId(providerLinkId(pick.link));
       // v3.8.2 — the reconnect law needs the link object itself (its URL,
       // its headers) when a playback failure asks "is this link still
@@ -456,6 +462,7 @@ export const PlayerScreen = ({
         uri,
         type: isHls ? 'm3u8' : undefined,
         headers: pick.headers,
+        ...(pin > 0 ? { pinHeight: pin } : {}),
       } as ReactVideoSource);
       setExtractorSubtitles(
         (pick.link.subtitles ?? []).map((s) => ({
@@ -872,7 +879,17 @@ export const PlayerScreen = ({
       }
       failingOverRef.current = true;
       setEffectiveResumeFrom(resumeFromSeconds);
-      void probeFirstHealthy(remaining, 4)
+      // v1.0.10 — ONE ROUND, THE WHOLE LIST. The walk used to probe in
+      // slices of 4 and recurse per slice — three-plus rounds on a
+      // 13-candidate foreign list, each round paying the full probe
+      // budget before the next began (the «سبع أو ثماني محاولات… أليست
+      // مبالغة؟» report). With the deep HLS probe the verdicts are
+      // worth trusting, so probe EVERY remaining candidate in parallel
+      // at once: the race still resolves at the first HEALTHY answer,
+      // and the verdict round below sees the whole list in one pass
+      // (the in-flight dedup in linkHealth shares the race's promises —
+      // no duplicate wire traffic).
+      void probeFirstHealthy(remaining, remaining.length)
         .catch(() => null)
         .then((healthy) => {
           failingOverRef.current = false;
@@ -884,7 +901,9 @@ export const PlayerScreen = ({
           // WHY before burning: only definitive corpses burn; timeouts
           // stay candidates. The verdict cache answers definitive deaths
           // instantly; only the timeout ones pay the re-probe.
-          const probed = remaining.slice(0, 4);
+          // v1.0.10 — the whole list, not the first slice (see the
+          // probeFirstHealthy note above).
+          const probed = remaining;
           void Promise.all(
             probed.map((l) =>
               probeLinkDetailed(l).catch(() => ({

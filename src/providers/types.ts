@@ -77,6 +77,16 @@ export interface ExtractorLink {
    * absent on plain files and un-peeked links.
    */
   ladderMinHeight?: number;
+  /**
+   * v1.0.10 — THE WHOLE LADDER. Every distinct rung height the peek
+   * read for this master, tallest first (e.g. `[2160, 1080, 720, 360]`).
+   * The quality sheet renders each rung as a pickable row in PLAY mode;
+   * a pick pins the player to that rung ON THE MASTER (see
+   * `pickRungForPin`) instead of swapping onto the child playlist, so
+   * demuxed AUDIO groups keep working. Only multi-rung masters carry it;
+   * absent everywhere else.
+   */
+  ladderHeights?: number[];
 }
 
 /** A search hit from a provider catalog. */

@@ -214,6 +214,16 @@ export interface HlsQualityPeek {
   minHeight: number;
   /** How many distinct rungs the master offers. */
   rungs: number;
+  /**
+   * v1.0.10 — THE WHOLE LADDER, tallest first. The resolve-time peek
+   * already has the parsed variants in hand; keeping every rung's height
+   * on the link costs nothing and lets the quality sheet offer the LOW
+   * rungs as pickable rows (the «تمنيت لو كنت استطعت الحصول على الجودات
+   * المنخفضة ايضا» report: Lucy showed 720/4K rows only, never 360,
+   * though the ladder carried it all along). Empty for un-parseable
+   * masters.
+   */
+  heights: number[];
 }
 
 const PEEK_FETCH_TIMEOUT_MS = 10_000;
@@ -241,6 +251,7 @@ export const peekHlsQuality = async (
     maxHeight: Math.max(...heights),
     minHeight: Math.min(...heights),
     rungs: heights.length,
+    heights: [...heights].sort((a, b) => b - a),
   };
 };
 
@@ -256,6 +267,29 @@ export const qualityHintFromUrl = (uri: string): number => {
       uri.split('?')[0],
     );
   return m ? Number(m[1]) : 0;
+};
+
+// -----------------------------------------------------------------------------
+// v1.0.10 — THE RUNG PIN («الجودات المنخفضة ايضا»).
+//
+// The quality sheet now offers a peeked ladder's LOW rungs as pickable
+// rows. Picking one must NOT swap the player onto the child playlist
+// (that drops demuxed AUDIO groups — see the module header): playback
+// stays on the MASTER and the chosen rung is pinned with
+// `selectedVideoTrack` (Android) / `maxBitRate` (iOS). This helper maps
+// a requested pin height onto a real ladder: the closest rung at-or-below
+// the request, else the ladder's floor (asking for 480 on a 360–2160
+// ladder lands on 360 — the honest nearest lower rung, never a higher
+// one). Pure — pinned by the v1.0.10 regression suite.
+// -----------------------------------------------------------------------------
+export const pickRungForPin = (
+  variants: Variant[],
+  pinHeight: number,
+): Variant | null => {
+  if (!variants.length || !(pinHeight > 0)) return null;
+  const sorted = [...variants].sort((a, b) => b.height - a.height); // tallest -> shortest
+  const capped = sorted.find((v) => v.height > 0 && v.height <= pinHeight);
+  return capped ?? sorted[sorted.length - 1] ?? null;
 };
 
 // -----------------------------------------------------------------------------

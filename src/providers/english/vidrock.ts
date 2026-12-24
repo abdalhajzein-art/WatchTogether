@@ -206,6 +206,12 @@ export const vidrockProvider: TmdbDirectProvider = {
             type: 'hls',
             quality: peek.maxHeight,
             ...(peek.rungs > 1 ? { ladderMinHeight: peek.minHeight } : {}),
+            // v1.0.10 — the whole ladder rides the link so the quality
+            // sheet can offer its LOW rungs as rows (the «الجودات
+            // المنخفضة ايضا» report: Lucy's Nova carried 360 all along).
+            ...(peek.rungs > 1 && peek.heights.length
+              ? { ladderHeights: peek.heights }
+              : {}),
             referer: MAIN_URL,
             headers,
             language,

@@ -83,7 +83,7 @@ import { forceLandscape, restoreOrientation } from '@/src/utils/orientation';
 import { toAndroidBufferConfig } from '@/src/utils/playerBufferConfig';
 import { getPauseCushionCapSeconds } from '@/src/utils/deviceRecommendations';
 import { File } from 'expo-file-system';
-import { fetchHlsVariants, type Variant } from '@/src/utils/hlsVariants';
+import { fetchHlsVariants, pickRungForPin, type Variant } from '@/src/utils/hlsVariants';
 import { rankLiveFeeds } from '@/src/utils/liveFeedRanking';
 import type { StreamflixSubtitle } from '@/src/services/StreamflixService';
 import type { ExtractorLink } from '@/src/providers/types';
@@ -629,6 +629,13 @@ export const PlayerCore = ({
     null,
   );
   const didApplyInitialQualityRef = useRef(false);
+  // v1.0.10 — THE RUNG PIN bookkeeping: which (uri, pin) pair has already
+  // been applied. A pinned source applies on ITS ladder (a mid-play swap
+  // re-pins); the same pin twice is a no-op, a DIFFERENT pin on the same
+  // URI re-applies; sources without a pin keep today's behavior.
+  const pinAppliedRef = useRef<{ uri: string | null; pin: number } | null>(
+    null,
+  );
   const { pickInitial: pickInitialVariant, pickInitialLive: pickInitialLiveVariant } =
     useVideoQuality();
 
@@ -1486,7 +1493,40 @@ export const PlayerCore = ({
   // channel applies its OWN default tier (480p, `pickInitialLive`) and
   // stamps the pin time so a quick failure reverts to Auto instead of
   // burying the feed (see the live funnel).
+  //
+  // v1.0.10 — THE RUNG PIN (the «تمنيت لو كنت استطعت الحصول على الجودات
+  // المنخفضة ايضا» report): a source that names its rung — the quality
+  // sheet's LOW-rung rows, `pinHeight` on the source object — applies
+  // THAT rung instead of the global preference, ON THE MASTER (never the
+  // child playlist: demuxed AUDIO groups keep working). The pin is
+  // tracked per (uri, pin): re-picking the same source at a different
+  // rung re-pins, and a pin counts as this source's initial application
+  // (a later failover without a pin rides ABR exactly as before).
+  const sourcePinHeight =
+    (sourceObj as { pinHeight?: number } | null)?.pinHeight ?? 0;
   useEffect(() => {
+    if (sourcePinHeight > 0 && !isLiveIdentity && playbackUri) {
+      const applied = pinAppliedRef.current;
+      if (applied && applied.uri === playbackUri && applied.pin === sourcePinHeight) {
+        return;
+      }
+      // No JS-parsed master yet — still honor the pin against the native
+      // fallback list (same shape as the preference path below).
+      if (!variants.length) {
+        const pinned = pickRungForPin(effectiveVariants, sourcePinHeight);
+        if (!pinned || effectiveVariants.length <= 1) return;
+        pinAppliedRef.current = { uri: playbackUri, pin: sourcePinHeight };
+        didApplyInitialQualityRef.current = true;
+        setSelectedVariantUri(pinned.uri);
+        return;
+      }
+      const pinned = pickRungForPin(variants, sourcePinHeight);
+      if (!pinned) return;
+      pinAppliedRef.current = { uri: playbackUri, pin: sourcePinHeight };
+      didApplyInitialQualityRef.current = true;
+      setSelectedVariantUri(pinned.uri);
+      return;
+    }
     if (didApplyInitialQualityRef.current) return;
     if (!variants.length) {
       // No JS-parsed master — still honor a persisted preferred quality by
@@ -1513,6 +1553,8 @@ export const PlayerCore = ({
     pickInitialVariant,
     pickInitialLiveVariant,
     isLiveIdentity,
+    sourcePinHeight,
+    playbackUri,
   ]);
 
   const onSelectQuality = useCallback(

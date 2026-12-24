@@ -40,8 +40,18 @@ import { linkHeaders } from '@/src/providers/types';
 
 export interface SourcePick {
   link: ExtractorLink;
-  /** Resolved HLS variant when the picked quality came from a ladder. */
+  /** Resolved HLS variant when the picked quality came from a ladder
+   *  (DOWNLOAD mode: the queue needs the child playlist URI). */
   variant?: Variant;
+  /**
+   * v1.0.10 — THE RUNG PIN (PLAY mode). The picked row's height when it
+   *  came from a peeked ladder: playback stays on the MASTER and the
+   *  player pins this rung (selectedVideoTrack / maxBitRate) — never
+   *  the child playlist, so demuxed AUDIO groups keep working. Absent
+   *  for explicit-quality rows (they play their own link as ever) and
+   *  for downloads (which keep the child-playlist `variant`).
+   */
+  pinHeight?: number;
   headers: Record<string, string>;
 }
 
@@ -68,6 +78,8 @@ interface QualityRow {
   isArabic: boolean;
   link: ExtractorLink;
   variant?: Variant;
+  /** v1.0.10 — the rung pin for PLAY-mode ladder rows (see SourcePick). */
+  pinHeight?: number;
 }
 
 const QualityRowButton = ({
@@ -227,6 +239,34 @@ export const SourcePickerSheet = ({
         isArabic: (link.language ?? '').startsWith('ar'),
         link,
       });
+    }
+
+    // 1b. v1.0.10 — THE LOW RUNGS (the «تمنيت لو كنت استطعت الحصول على
+    // الجودات المنخفضة ايضا» report: Lucy offered 720/4K rows only, so
+    // the user could never CHOOSE a low quality for a foreign film —
+    // “بعض الافلام لديها 480” only when some server's TOP rung happened
+    // to be 480). A peeked ladder's every rung is now a pickable row in
+    // PLAY mode too: picking one pins the rung ON THE MASTER (see
+    // SourcePick.pinHeight), the same ladder the download mode expands.
+    // addIfAbsent keeps the first row per quality, so a rung that
+    // duplicates an explicit row rides that row's link instead — same
+    // quality, same outcome.
+    if (mode === 'play') {
+      for (const link of visibleLinks) {
+        const heights = link.ladderHeights;
+        if (!heights?.length) continue;
+        for (const h of heights) {
+          addIfAbsent({
+            key: `r${h}-${link.source}`,
+            quality: h,
+            label: qualityLabel(h),
+            serverName: providerDisplayName(link.source, link.sourceName),
+            isArabic: (link.language ?? '').startsWith('ar'),
+            link,
+            pinHeight: h,
+          });
+        }
+      }
     }
 
     // 2. Download mode: expanded HLS ladders fill missing qualities.
@@ -445,6 +485,7 @@ export const SourcePickerSheet = ({
                 onPick({
                   link: row.link,
                   variant: row.variant,
+                  pinHeight: row.pinHeight,
                   headers: linkHeaders(row.link),
                 })
               }
