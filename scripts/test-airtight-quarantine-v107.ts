@@ -657,10 +657,19 @@ const main = async (): Promise<void> => {
   }
 
   console.log(
-    '\n--- G. THE FOREIGN TWIN: staged embed lane behind healthy vidrock is dropped — and never noted (trusted tier) ---',
+    '\n--- G. THE FOREIGN TWIN, v1.0.9 LAW: staged embed lane behind healthy vidrock is ADOPTED by the background harvest ---',
   );
 
   {
+    // v1.0.7 pinned the staged bucket DROPPED here ("strict priority,
+    // foreign content too"). The Lucy live audit («الركاكة بالبحث… ما
+    // بحصل دائماً على جودات متعددة», 2026-12-24) inverted that pin for
+    // FOREIGN content: every wave-2 lane is TMDB-keyed (it cannot seat a
+    // same-titled different production — the reason the ARABIC
+    // quarantine exists does not apply), so v1.0.9's background harvest
+    // adopts the staged bucket and keeps filling the sheet after the
+    // walk returns. The CONTENT-BLIND tier (YouTube) keeps the old law —
+    // its buckets stay dropped (see A–F above).
     const outcome = await runWalk({
       meta: foreignMeta(),
       providers: [
@@ -675,7 +684,7 @@ const main = async (): Promise<void> => {
     });
 
     expect(
-      'G1. return snapshot: vidrock alone (walk ended at wave 1)',
+      'G1. return snapshot: vidrock alone (the walk returned before the staged lane settled — playback never waits)',
       outcome.result.links.length,
       1,
     );
@@ -685,19 +694,19 @@ const main = async (): Promise<void> => {
       1,
     );
     expect(
-      'G3. …but its bucket was DROPPED: embed:test stays 0 (strict priority, foreign content too)',
+      'G3. v1.0.9 HARVEST: the staged bucket was ADOPTED after the walk — embed:test: 1',
       countFor(outcome, 'embed:test'),
-      0,
-    );
-    expect(
-      'G4. no late flush lands after the walk',
-      outcome.lastAll.length,
       1,
     );
     expect(
-      'G5. the flushed row never appears in the stream',
+      'G4. the late row merges into the live list via onLink',
+      outcome.lastAll.length,
+      2,
+    );
+    expect(
+      'G5. the adopted row IS the embed server’s (the sheet gains a server family)',
       outcome.lastAll.some((l) => l.source === 'embed:test'),
-      false,
+      true,
     );
     expect(
       'G6. no quarantine note — the note is reserved for the content-blind tier',

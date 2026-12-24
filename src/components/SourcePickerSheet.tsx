@@ -152,9 +152,17 @@ export const SourcePickerSheet = ({
 
   // Eagerly expand the top HLS masters' ladders in DOWNLOAD mode so the
   // user sees real qualities instead of "Auto" rows.
+  // v1.0.9 — a peeked master (`ladderMinHeight` set by the resolve-time
+  // ladder peek) now carries its best rung as `quality`, so the old
+  // `quality === 0` filter would have silently dropped every enriched
+  // master from ladder expansion. A master is "not yet a rung" when its
+  // quality is 0 OR its ladder was peeked (it still has rungs to give).
   useEffect(() => {
     if (mode !== 'download' || !visible) return;
-    const masters = visibleLinks.filter((l) => l.type === 'hls' && l.quality === 0);
+    const masters = visibleLinks.filter(
+      (l) =>
+        l.type === 'hls' && (l.quality === 0 || l.ladderMinHeight != null),
+    );
     // One master per provider (the best one), capped.
     const picked: ExtractorLink[] = [];
     const seenProviders = new Set<string>();

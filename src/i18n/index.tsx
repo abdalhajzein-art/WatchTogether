@@ -1041,6 +1041,13 @@ const STRINGS = {
   'pv.speedFull': { ar: 'سرعة التشغيل', en: 'Playback speed' },
   'pv.auto': { ar: 'تلقائي', en: 'Auto' },
   'pv.adaptive': { ar: 'متكيف', en: 'Adaptive' },
+  // v1.0.9 — the pause readout beside the playhead: how much is already
+  // downloaded AHEAD (the «التحميل للأمام» report — the user could never
+  // tell the feature was working; now the number climbs while paused).
+  'pv.bufferedAhead': {
+    ar: '⇩ محمّل مسبقاً {time}',
+    en: '⇩ buffered {time}',
+  },
   'pv.singleQualityHint': {
     ar: 'هذه هي الجودة الوحيدة المتاحة لهذا البث — افتح الجودات للحصول على خيارات أخرى.',
     en: 'This is the only quality this stream offers — open Qualities for more options.',
@@ -1251,8 +1258,8 @@ const STRINGS = {
     en: 'Forward buffer',
   },
   'perf.explain': {
-    ar: 'كم الفيديو القادم يقرأه المشغل مسبقاً قبل نقطة التشغيل. النافذة الأكبر تعني توقفات أقل على الاتصالات المتقطعة، لكنها تستهلك ذاكرة أكبر — التوصية أعلاه مضبوطة وفق ذاكرة هذا الجهاز فلا ينبغي تغييرها على معظم الأجهزة.',
-    en: 'How much upcoming video the player reads ahead of the playhead. A larger window means fewer stalls on spotty connections, but uses more memory — the recommendation above is tuned for this device’s RAM so it shouldn’t need changing on most devices.',
+    ar: 'كم الفيديو القادم يقرأه المشغل مسبقاً قبل نقطة التشغيل. النافذة الأكبر تعني توقفات أقل على الاتصالات المتقطعة، لكنها تستهلك ذاكرة أكبر — التوصية أعلاه مضبوطة وفق ذاكرة هذا الجهاز فلا ينبغي تغييرها على معظم الأجهزة. أثناء الإيقاف المؤقت يواصل المشغل التحميل للأمام حتى سقف حسب ذاكرة الجهاز (٣–١٠ دقائق) وترى المقدار المحمّل بجانب مؤشر الوقت: ⇩ محمّل مسبقاً.',
+    en: 'How much upcoming video the player reads ahead of the playhead. A larger window means fewer stalls on spotty connections, but uses more memory — the recommendation above is tuned for this device’s RAM so it shouldn’t need changing on most devices. While paused, the player keeps downloading ahead up to a RAM-based cap (3–10 minutes), and the buffered amount shows beside the time readout: ⇩ buffered.',
   },
   'perf.autoRecommended': {
     ar: 'تلقائي (موصى به)',

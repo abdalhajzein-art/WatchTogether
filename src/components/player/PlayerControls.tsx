@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { useLanguage } from '@/src/i18n';
+import { useLanguage, t } from '@/src/i18n';
 import { Pressable, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -94,6 +94,16 @@ interface PlayerControlsProps {
    * second. `currentTime` is then only used for the initial paint.
    */
   timeRef?: { current: number };
+  /**
+   * v1.0.9 — live buffered-position REF in SECONDS (playableDuration from
+   * onProgress). The ticker polls it at its own 1 Hz so the buffer rail
+   * and the paused "downloaded ahead" readout GROW while paused (the
+   * parent never re-renders for progress ticks — RNV keeps emitting
+   * onProgress while paused precisely when the cushion fills, and the
+   * old prop-frozen rail never showed it: «لا أدري إن كانت تعمل»). Only
+   * the timeRef branch uses it; the prop-based fallback keeps `buffered`.
+   */
+  bufferedSecondsRef?: { current: number };
 }
 
 const ControlButton = ({
@@ -136,6 +146,8 @@ const ProgressTicker = memo(function ProgressTicker({
   timeRef,
   duration,
   buffered = 0,
+  bufferedSecondsRef,
+  paused = false,
   onScrub,
   onScrubEnd,
   compact = false,
@@ -143,36 +155,66 @@ const ProgressTicker = memo(function ProgressTicker({
   timeRef: { current: number };
   duration: number;
   buffered?: number;
+  bufferedSecondsRef?: { current: number };
+  paused?: boolean;
   onScrub: (value: number) => void;
   onScrubEnd: (value: number) => void;
   compact?: boolean;
 }) {
   const [now, setNow] = useState(() => timeRef.current);
   const [scrubPreview, setScrubPreview] = useState<number | null>(null);
+  // v1.0.9 — the buffer rail is polled HERE (not a frozen prop): while
+  // paused, ExoPlayer keeps loading ahead and RNV keeps emitting
+  // onProgress with a growing playableDuration — the parent never
+  // re-renders for those, so a prop-frozen rail stayed flat exactly
+  // when the user watches it. Polling the ref makes the rail grow live.
+  const [bufferedNow, setBufferedNow] = useState(() =>
+    bufferedSecondsRef ? bufferedSecondsRef.current : -1,
+  );
 
   useEffect(() => {
     // While the controls are visible, tick at 1 Hz reading the ref — the
     // parent's render is untouched. When the controls hide, this whole
     // component unmounts and the interval dies with it.
     setNow(timeRef.current);
+    if (bufferedSecondsRef) setBufferedNow(bufferedSecondsRef.current);
     const timer = setInterval(() => {
       setNow((prev) => {
         const next = timeRef.current;
         // Avoid a pointless re-render when the player is paused.
         return Math.abs(next - prev) > 0.01 ? next : prev;
       });
+      if (bufferedSecondsRef) {
+        setBufferedNow((prev) => {
+          const next = bufferedSecondsRef.current;
+          return Math.abs(next - prev) > 0.01 ? next : prev;
+        });
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [timeRef, duration]);
+  }, [timeRef, duration, bufferedSecondsRef]);
 
   const displayTime = scrubPreview != null ? scrubPreview * duration : now;
   const progress = duration > 0 ? displayTime / duration : 0;
+  // The ref wins when present (it keeps moving while paused); the prop
+  // stays as the no-ref fallback shape.
+  const bufferedFraction =
+    bufferedSecondsRef && bufferedNow >= 0 && duration > 0
+      ? Math.min(1, Math.max(0, bufferedNow / duration))
+      : buffered;
+  // v1.0.9 — the honest pause readout: how much ahead of the playhead
+  // is already downloaded (ExoPlayer keeps filling the cushion while
+  // paused — this lets the user SEE it climb toward the cap).
+  const bufferedAhead =
+    paused && duration > 0 && bufferedNow >= 0
+      ? Math.max(0, bufferedNow - displayTime)
+      : 0;
 
   return (
     <VStack space={compact ? 'xs' : 'sm'} className={compact ? 'px-3 pb-0.5' : 'px-10 pb-1'}>
       <ProgressBar
         progress={progress}
-        buffered={buffered}
+        buffered={bufferedFraction}
         onScrub={(v) => {
           setScrubPreview(v);
           onScrub(v);
@@ -184,9 +226,16 @@ const ProgressTicker = memo(function ProgressTicker({
         compact={compact}
       />
       <HStack className="justify-between">
-        <Text size={compact ? '2xs' : 'xs'} className="text-foreground">
-          {formatTime(displayTime)}
-        </Text>
+        <HStack space="xs" className="items-center">
+          <Text size={compact ? '2xs' : 'xs'} className="text-foreground">
+            {formatTime(displayTime)}
+          </Text>
+          {paused && bufferedAhead >= 1 ? (
+            <Text size="2xs" className="text-muted-foreground">
+              {t('pv.bufferedAhead', { time: formatTime(bufferedAhead) })}
+            </Text>
+          ) : null}
+        </HStack>
         <Text
           size={compact ? '2xs' : 'xs'}
           className="text-muted-foreground"
@@ -205,6 +254,7 @@ export const PlayerControls = ({
   currentTime,
   duration,
   buffered = 0,
+  bufferedSecondsRef,
   onOverlayPress,
   onBack,
   onTogglePlay,
@@ -442,6 +492,8 @@ export const PlayerControls = ({
           timeRef={timeRef}
           duration={duration}
           buffered={buffered}
+          bufferedSecondsRef={bufferedSecondsRef}
+          paused={!playing}
           onScrub={onScrub}
           onScrubEnd={onScrubEnd}
           compact={compact}

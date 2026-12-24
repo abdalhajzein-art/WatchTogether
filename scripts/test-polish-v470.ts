@@ -123,12 +123,16 @@ async function main(): Promise<void> {
     );
     ok('VOD keeps the 200 MB disk cache', vod.cacheSizeMB === 200);
     ok(
-      'the 600 s setting caps the cushion at 5 minutes (RAM stays bounded)',
-      toAndroidBufferConfig(600).maxBufferMs === 300_000,
+      // v1.0.9 — THE INVERSION FIX: the old pin here was the BUG (a 600 s
+      // setting silently capped at 300 s: max < min, and nobody could
+      // ever buffer more than 5 minutes ahead). An explicit large setting
+      // is now honored in full — see test-foreign-quality-v109.ts F8.
+      'the 600 s setting is honored in full (the old 5-min cap was the min>max inversion bug)',
+      toAndroidBufferConfig(600).maxBufferMs === 600_000,
     );
     ok(
-      'the 10 s setting keeps the 50 s floor',
-      toAndroidBufferConfig(10).maxBufferMs === 50_000,
+      'the 10 s setting cushions ×4 (40 s)',
+      toAndroidBufferConfig(10).maxBufferMs === 40_000,
     );
     const live = toAndroidBufferConfig(30, true);
     ok(

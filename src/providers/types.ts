@@ -67,6 +67,16 @@ export interface ExtractorLink {
    * `providerDisplayName`) so old providers need no edits.
    */
   sourceName?: string;
+  /**
+   * v1.0.9 — THE LADDER PEEK. The LOWEST rung of this link's HLS
+   * ladder, read at resolve time (see `peekHlsQuality`). Auto-play's
+   * START-LOW law orders ladders by this floor — ExoPlayer's ABR starts
+   * conservative and climbs, so a 360–2160p master legitimately "starts
+   * low" while a single-720p file starts at 720. Set together with
+   * `quality` (the ladder's MAX rung — the display/search currency);
+   * absent on plain files and un-peeked links.
+   */
+  ladderMinHeight?: number;
 }
 
 /** A search hit from a provider catalog. */

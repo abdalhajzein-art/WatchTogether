@@ -20,25 +20,43 @@ import type { BufferConfig } from 'react-native-video';
  * Approximates expo-video's old `preferredForwardBufferDuration`
  * (seconds) as ExoPlayer `bufferConfig` (ms-based). `forLive` strips the
  * disk cache from the result — see the module law above.
+ *
+ * v1.0.9 — THE PAUSE-CUSHION LAW (the «لو أوقفت الفيديو مؤقتاً يقوم
+ * بالتحميل للأمام» report). ExoPlayer keeps reading ahead while PAUSED
+ * until the buffer holds `maxBufferMs` — that ceiling IS the
+ * "pause → download forward" feature. The old law (`min×4`, hard-capped
+ * at 5 min) had two flaws the report exposed: (1) any forward-buffer
+ * setting above 75s produced min > max — the setting silently lied, and
+ * NOBODY could ever buffer more than 5 minutes ahead; (2) one cap for
+ * every device, RAM be damned. Now:
+ *   max = max(min(min×4, pauseCushionCapMs), min)  — max is never below
+ *   min, so an explicit large setting is honored to the byte — with the
+ *   cap itself RAM-aware (`getPauseCushionCapSeconds`: 3/5/10 min by
+ *   device RAM, since the cushion lives in the LoadControl's in-RAM
+ *   allocator). RAM stays bounded: ~45 MB at 1080p for the 3-min
+ *   cushion, ~150 MB for the 10-min one on ≥6 GB devices.
  */
 export const toAndroidBufferConfig = (
   forwardBufferSeconds: number,
   forLive = false,
+  pauseCushionCapSeconds = 300,
 ): BufferConfig => {
   const minBufferMs = Math.round(forwardBufferSeconds * 1000);
+  const pauseCushionCapMs = Math.max(
+    50_000,
+    Math.round(pauseCushionCapSeconds * 1000),
+  );
   return {
     minBufferMs,
-    // v4.7.0 — THE CUSHION LAW (the «لا يتم التحميل للأمام» report).
-    // ExoPlayer keeps reading ahead until the buffer holds maxBufferMs of
-    // media; min×2 (the old law) capped the cushion at twice the setting,
-    // so pausing built only ~2 minutes on a 60 s setting — a throttled
-    // CDN then delivered "only as much as watched" and the YouTube-style
-    // "pause → let it load ahead" behaviour was impossible. min×4 (capped
-    // at 5 minutes of compressed media — RAM stays bounded: ~15 MB at
-    // 480p, ~60 MB at 1080p) gives the cushion room the field asked for.
-    // The live lane shares the same numbers (its window is bounded by the
-    // DVR edge anyway) so the v4.6.3 load-control equality law survives.
-    maxBufferMs: Math.max(Math.min(minBufferMs * 4, 300_000), 50_000),
+    // v1.0.9 — the cushion climbs with the setting (×4), stops at the
+    // device's RAM-aware cap, and NEVER inverts below the setting
+    // itself (the old `min(min×4, 300s)` cap made every setting above
+    // 75s a lie: max < min, and a 600s "forward buffer" still delivered
+    // only 5 minutes of pause cushion).
+    maxBufferMs: Math.max(
+      Math.min(minBufferMs * 4, pauseCushionCapMs),
+      minBufferMs,
+    ),
     // v2.6.25: 1500/3000 (was 2500/5000) — ExoPlayer waits for THIS many
     // ms of media before it renders the FIRST frame (and after a rebuffer).
     // 2.5s of compulsory buffering before first frame was pure added

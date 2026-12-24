@@ -368,7 +368,14 @@ export const sortLinks = (
  *      HLS "Auto" master) sorts AFTER every concrete rung — an ABR
  *      master's floor is unknown (it may well open high), while a
  *      concrete 480p is a GUARANTEED low start, which is what this law
- *      is for;
+ *      is for. v1.0.9 — THE LADDER FLOOR: a PEEKED master
+ *      (`ladderMinHeight`, from the resolve-time ladder peek) sorts by
+ *      its lowest rung instead of sinking to the bottom — its ABR
+ *      starts conservative and climbs, so a 360–2160p master IS a
+ *      guaranteed-low start that just happens to carry the whole
+ *      ladder with it (the Lucy report: the whole fleet surfaced as
+ *      quality-0 "Auto" rows, the probe took the first tie-break winner
+ *      — a single-808p master — while a 2160p ladder sat unlabelled);
  *   3./4. language preference and observed stability ranks — the same
  *      tie-breakers as sortLinks, so the two orders differ in exactly
  *      one dimension (quality direction) and nothing else.
@@ -391,9 +398,12 @@ export const orderForStart = (
     const bVolatile = isVolatileLink(b);
     if (aVolatile !== bVolatile) return aVolatile ? 1 : -1;
     // Concrete rungs ascend; the Auto master (quality 0) sinks below
-    // every concrete rung — see the law above.
-    const aQ = a.quality > 0 ? a.quality : Number.POSITIVE_INFINITY;
-    const bQ = b.quality > 0 ? b.quality : Number.POSITIVE_INFINITY;
+    // every concrete rung — see the law above. v1.0.9 — a PEEKED ladder
+    // climbs by its FLOOR (ladderMinHeight): its ABR starts at the
+    // bottom rung on a challenged network, so it honors «البدء
+    // بالمنخفضة» while carrying every rung above it.
+    const aQ = a.ladderMinHeight ?? (a.quality > 0 ? a.quality : Number.POSITIVE_INFINITY);
+    const bQ = b.ladderMinHeight ?? (b.quality > 0 ? b.quality : Number.POSITIVE_INFINITY);
     if (aQ !== bQ) return aQ - bQ;
     const aLang = a.language?.slice(0, 2) ?? '';
     const bLang = b.language?.slice(0, 2) ?? '';
@@ -813,6 +823,9 @@ export const resolveAllLinks = async (
   // every earlier lane before it decides (see below), so the tier runs
   // LIVE or never at all.
   const waves: StrategyWave[] = [1, 2, 3];
+  /** v1.0.9 — the wave whose healthy gate ended the walk (null = all
+   * waves ran). Drives the FOREIGN BACKGROUND HARVEST below. */
+  let brokeAtWave: StrategyWave | null = null;
   let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHedge = (): void => {
     if (hedgeTimer) clearTimeout(hedgeTimer);
@@ -1031,6 +1044,7 @@ export const resolveAllLinks = async (
         if (healthy) break;
       }
       if (healthy) {
+        brokeAtWave = wave;
         break;
       }
       // All dead so far → the next wave runs (a worse-but-alive source
@@ -1104,6 +1118,56 @@ export const resolveAllLinks = async (
     }
   }
   emitProgress();
+
+  // ── v1.0.9 — THE FOREIGN BACKGROUND HARVEST ────────────────────────────
+  //
+  // THE REPORT («الركاكة بالبحث… ما بحصل دائماً على جودات متعددة», the
+  // Lucy live audit): a foreign walk that gates healthy at wave 1
+  // (vidrock answered) BREAKS there — the embed fleet's staged bucket
+  // is dropped by the v1.0.6 law, so the sheet offers ONE family of
+  // servers and nothing else. For FOREIGN content that strictness buys
+  // nothing: every wave-2 lane is keyed by the exact TMDB id (it cannot
+  // seat a same-titled different production — the reason the Arabic
+  // quarantine exists does not apply here), and the quality-first UI
+  // lives on having MANY servers' rungs to merge.
+  //
+  // THE LAW: when a foreign walk ends at wave 1's healthy gate, the
+  // never-run wave-2 lanes keep filling the sheet IN THE BACKGROUND —
+  // playback already started on vidrock's healthy link (zero start
+  // latency paid), and the embed rows (with their peeked ladders) merge
+  // in seconds later through the same progressive `onLink` seam. A
+  // staged lane (the hedge fired while vidrock was slow) is ADOPTED —
+  // its scrape already ran; only the never-started lanes run fresh.
+  // Wave 3 (open hosts) is deliberately NOT harvested: it searches by
+  // title, not TMDB id, so it is content-blind — exactly the class the
+  // v1.0.3/v1.0.6 laws exist to keep away from an already-playing
+  // episode. Arabic content never harvests (its quarantine world is
+  // untouched).
+  if (!isArabic && brokeAtWave === 1) {
+    const harvest = participants.filter(
+      (p) =>
+        waveOfProvider(p) === 2 &&
+        !ranLive.has(p.id) &&
+        !adoptedProviders.has(p.id),
+    );
+    if (harvest.length) {
+      for (const p of harvest) {
+        const staged = stagedRuns.get(p.id);
+        if (staged) {
+          // The hedge already scraped this lane while vidrock resolved:
+          // surface its bucket once the run (and any past-budget raw
+          // grind still appending to it) settles — no re-scrape, and the
+          // late tail lands too.
+          void Promise.allSettled([
+            staged,
+            rawRuns.get(p.id) ?? Promise.resolve(),
+          ]).then(() => adoptStaged(p));
+        } else {
+          void runOne(p, false).catch(() => {});
+        }
+      }
+    }
+  }
 
   return {
     links: sortLinks(dedupeLinks(links), opts.userLang ?? 'ar'),

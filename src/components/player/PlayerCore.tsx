@@ -81,6 +81,7 @@ import { toResizeMode, useVideoAspect } from '@/src/hooks/useVideoAspect';
 import { useVideoQuality } from '@/src/hooks/useVideoQuality';
 import { forceLandscape, restoreOrientation } from '@/src/utils/orientation';
 import { toAndroidBufferConfig } from '@/src/utils/playerBufferConfig';
+import { getPauseCushionCapSeconds } from '@/src/utils/deviceRecommendations';
 import { File } from 'expo-file-system';
 import { fetchHlsVariants, type Variant } from '@/src/utils/hlsVariants';
 import { rankLiveFeeds } from '@/src/utils/liveFeedRanking';
@@ -650,11 +651,22 @@ export const PlayerCore = ({
   // and the other options below, this only applies at player-creation time
   // (the player is never recreated mid-playback — see the class doc
   // comment above).
-  const { effectiveForwardBufferSeconds } = usePlaybackSettings();
+  const { effectiveForwardBufferSeconds, deviceTotalMemory } =
+    usePlaybackSettings();
   const initialForwardBufferSecondsRef = useRef(effectiveForwardBufferSeconds);
+  // v1.0.9 — RAM-aware pause-cushion ceiling (the «التحميل للأمام»
+  // report): the ceiling ExoPlayer reads ahead to while PAUSED. Derived
+  // once from the same RAM figure the recommendation uses.
+  const pauseCushionCapSecondsRef = useRef(
+    getPauseCushionCapSeconds(deviceTotalMemory),
+  );
   const androidBufferConfigRef = useRef<BufferConfig | undefined>(
     Platform.OS === 'android'
-      ? toAndroidBufferConfig(initialForwardBufferSecondsRef.current)
+      ? toAndroidBufferConfig(
+          initialForwardBufferSecondsRef.current,
+          false,
+          pauseCushionCapSecondsRef.current,
+        )
       : undefined,
   );
   // v4.6.3 — the LIVE buffer config: same load-control numbers, the disk
@@ -663,7 +675,11 @@ export const PlayerCore = ({
   // swaps it in for live identities only.
   const liveBufferConfigRef = useRef<BufferConfig | undefined>(
     Platform.OS === 'android'
-      ? toAndroidBufferConfig(initialForwardBufferSecondsRef.current, true)
+      ? toAndroidBufferConfig(
+          initialForwardBufferSecondsRef.current,
+          true,
+          pauseCushionCapSecondsRef.current,
+        )
       : undefined,
   );
 
@@ -3051,6 +3067,12 @@ export const PlayerCore = ({
             // itself — this whole component no longer re-renders on every
             // progress tick. Scrub preview state lives inside the ticker.
             timeRef={currentTimeRef}
+            // v1.0.9 — the buffer rail + paused "downloaded ahead"
+            // readout poll this ref on the ticker's own beat, so the
+            // cushion VISIBLY grows while paused (ExoPlayer keeps
+            // loading; RNV keeps emitting onProgress; the old frozen
+            // prop never showed any of it).
+            bufferedSecondsRef={playableDurationRef}
             onOverlayPress={toggle}
             onBack={onBack}
             onTogglePlay={togglePlay}

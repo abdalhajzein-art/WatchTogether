@@ -35,6 +35,10 @@ import {
   sniffLinkKind,
   type EmbedServerConfig,
 } from '@/src/services/EmbedScrapeService';
+import {
+  peekHlsQuality,
+  qualityHintFromUrl,
+} from '@/src/utils/hlsVariants';
 
 /** Raw shape of a servers/list.json entry (same file the Settings server
  * screen reads — one list, two consumers). */
@@ -322,15 +326,46 @@ const makeEmbedProvider = (
       );
       const type: ProviderLinkType =
         sniffed ?? inferLinkType(result.videoUrl);
+
+      // v1.0.9 — THE LADDER PEEK (same law as vidrock): an HLS link's
+      // playlist is read once right here so the link carries its REAL
+      // best rung (`quality`) and ladder floor (`ladderMinHeight`) — the
+      // quality-first sheet then shows "1080p / 720p / …" rows for this
+      // server instead of an anonymous "Auto" one. The peek rides the
+      // same headers playback itself sends; a media playlist falls to
+      // the URL height hint; total silence keeps today's Auto shape.
+      let quality = 0;
+      let ladderMinHeight: number | undefined;
+      let nameSuffix = '';
+      if (type === 'hls') {
+        const peek = await peekHlsQuality(result.videoUrl, headers).catch(
+          () => null,
+        );
+        if (peek) {
+          quality = peek.maxHeight;
+          if (peek.rungs > 1) ladderMinHeight = peek.minHeight;
+          nameSuffix =
+            peek.rungs > 1
+              ? ` · ${peek.minHeight}–${peek.maxHeight}p`
+              : ` · ${peek.maxHeight}p`;
+        } else {
+          const hint = qualityHintFromUrl(result.videoUrl);
+          if (hint > 0) {
+            quality = hint;
+            nameSuffix = ` · ${hint}p`;
+          }
+        }
+      }
       const link: ExtractorLink = {
         source: id,
         sourceName: server.name,
-        name: server.name,
+        name: `${server.name}${nameSuffix}`,
         url: result.videoUrl,
         type,
-        // 0 = Auto: an HLS master's ladder appears in-player; a plain
-        // file plays directly. The chips row gives the real identity.
-        quality: 0,
+        // v1.0.9 — the peeked best rung (0 only when nothing could be
+        // read: the ladder then appears in-player once it starts).
+        quality,
+        ...(ladderMinHeight != null ? { ladderMinHeight } : {}),
         referer: server.url,
         headers,
         language: 'en',

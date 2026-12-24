@@ -43,3 +43,27 @@ export const formatMemoryGb = (totalMemoryBytes: number | null): string => {
   const gb = totalMemoryBytes / BYTES_PER_GB;
   return `${gb < 10 ? gb.toFixed(1) : Math.round(gb)} GB`;
 };
+
+/**
+ * v1.0.9 — THE PAUSE-CUSHION CEILING (the «لو أوقفت الفيديو مؤقتاً يقوم
+ * بالتحميل للأمام» report). ExoPlayer keeps reading ahead while paused
+ * until the buffer holds `maxBufferMs` — that number IS the
+ * "pause and let it load" feature. The old law hard-capped it at 5 min
+ * for every device AND inverted min>max for large forward-buffer
+ * settings (nobody could ever load more than 5 minutes ahead, whatever
+ * the setting said). The cap is now RAM-aware — the cushion lives in
+ * the LoadControl's in-RAM allocator, so bigger RAM can safely afford a
+ * deeper pause cushion:
+ *   < 3 GB → 3 min, 3–6 GB → 5 min, ≥ 6 GB → 10 min.
+ * An explicit user setting always wins when it exceeds the cap (the
+ * min≥max guarantee in `toAndroidBufferConfig`).
+ */
+export const getPauseCushionCapSeconds = (
+  totalMemoryBytes: number | null,
+): number => {
+  if (!totalMemoryBytes || totalMemoryBytes <= 0) return 300;
+  const gb = totalMemoryBytes / BYTES_PER_GB;
+  if (gb < 3) return 180;
+  if (gb < 6) return 300;
+  return 600;
+};

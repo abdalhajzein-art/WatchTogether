@@ -194,6 +194,71 @@ export const fetchHlsVariants = async (
 };
 
 // -----------------------------------------------------------------------------
+// v1.0.9 — THE LADDER PEEK (the «ما بحصل دائماً على جودات متعددة» report).
+//
+// The live Lucy audit: vidrock's five entries are ALL quality-0 "Auto"
+// links, yet one of them (Nova) hid a 2160/1080/720/360 ladder. The
+// quality-first UI could not tell the user which row carried 4K — every
+// server looked identical until played. The peek reads each HLS link's
+// playlist ONCE at resolve time (a few KB, parallel, 10s cap) so the
+// link carries its REAL best rung (`quality`) and its ladder floor
+// (`ladderMinHeight`) before any list ever renders.
+// -----------------------------------------------------------------------------
+
+/** What a peek learned about one HLS link. */
+export interface HlsQualityPeek {
+  /** Ladder's top rung (highest height). Also the link's display quality. */
+  maxHeight: number;
+  /** Ladder's bottom rung — the START-LOW key. Equals maxHeight for a
+   *  single-rung master. */
+  minHeight: number;
+  /** How many distinct rungs the master offers. */
+  rungs: number;
+}
+
+const PEEK_FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Read one HLS link's ladder without playing it. Returns `null` when the
+ * playlist is a MEDIA playlist (single rendition — no ladder to read),
+ * the fetch failed, or the payload is not a playlist. Callers then fall
+ * back to `qualityHintFromUrl` (media playlists often encode their
+ * height in the path, e.g. `…/720/index_287.m3u8`).
+ */
+export const peekHlsQuality = async (
+  uri: string,
+  headers?: Record<string, string>,
+): Promise<HlsQualityPeek | null> => {
+  const variants = await fetchHlsVariants(
+    uri,
+    headers,
+    PEEK_FETCH_TIMEOUT_MS,
+  );
+  if (!variants.length) return null;
+  const heights = variants.map((v) => v.height).filter((h) => h > 0);
+  if (!heights.length) return null;
+  return {
+    maxHeight: Math.max(...heights),
+    minHeight: Math.min(...heights),
+    rungs: heights.length,
+  };
+};
+
+/**
+ * Best-effort height hint from a media-playlist URL path — the standard
+ * rung heights only (`…/720/index.m3u8`, `…_480p.m3u8`). 0 when the URL
+ * says nothing standard (non-standard rungs like 808p are read by the
+ * peek's RESOLUTION parse, not this heuristic).
+ */
+export const qualityHintFromUrl = (uri: string): number => {
+  const m =
+    /(?:^|[/_.-])(2160|1440|1080|720|480|360|240)(?:p)?(?:[/_.-]|$)/i.exec(
+      uri.split('?')[0],
+    );
+  return m ? Number(m[1]) : 0;
+};
+
+// -----------------------------------------------------------------------------
 // Media playlist (single variant) parsing — used by the downloader to walk
 // every `#EXTINF` segment and any `#EXT-X-KEY` / `#EXT-X-MAP` sidecars, then
 // rewrite the URIs so we can play the whole thing back from local disk.

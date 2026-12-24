@@ -1,9 +1,14 @@
 /**
  * Vidrock provider — port of the StreamflixService Vidrock leg
- * (GPL-3.0 lineage, from the original WatchTogether provider), with one critical fix:
- * the Atlas quality ladder is emitted **in full** instead of only its
- * highest rung. That was the root cause of "some titles show a single
- * quality": the API handed us every quality and we threw all but one away.
+ * (GPL-3.0 lineage, from the original WatchTogether provider), with two
+ * critical fixes:
+ *  1. the Atlas MP4 ladder is emitted **in full** instead of only its
+ *     highest rung (the original "single quality" root cause), and
+ *  2. v1.0.9 — THE LADDER PEEK: every HLS entry's playlist is read once
+ *     at resolve time so its real best rung becomes the link's `quality`
+ *     (and its floor `ladderMinHeight`). The live Lucy audit found a
+ *     2160/1080/720/360 master hiding behind a quality-0 "Auto" row —
+ *     the user had 4K within reach and no way to see it.
  */
 
 import { gcm } from '@noble/ciphers/aes.js';
@@ -17,6 +22,11 @@ import type {
   TmdbMeta,
 } from '../types';
 import { httpGet, httpJson } from '../http';
+import {
+  peekHlsQuality,
+  qualityHintFromUrl,
+  type HlsQualityPeek,
+} from '../../utils/hlsVariants';
 
 const MAIN_URL = 'https://vidrock.net';
 const STREAM_KEY = hexToBytes(
@@ -133,15 +143,88 @@ export const vidrockProvider: TmdbDirectProvider = {
       return 0;
     });
 
-    for (const [name, data] of entries) {
-      const packed = typeof data?.url === 'string' ? data.url.trim() : '';
-      if (!packed) continue;
-      const url = decryptVidrockUrl(packed);
-      if (!url) continue;
+    // Decrypt every entry first, then peek every HLS ladder in PARALLEL —
+    // the peek costs one small GET per entry and runs concurrently, so
+    // the lane's own latency grows by the slowest peek, not their sum.
+    const decrypted = entries
+      .map(([name, data]) => {
+        const packed = typeof data?.url === 'string' ? data.url.trim() : '';
+        if (!packed) return null;
+        const url = decryptVidrockUrl(packed);
+        return url ? { name, data, url } : null;
+      })
+      .filter((e): e is { name: string; data: VidrockSource; url: string } =>
+        !!e,
+      );
 
-      if (/\.m3u8(\?|#|$)/i.test(url)) {
-        // HLS master — leave quality at 0 (auto): the player's variant
-        // machinery exposes every rung once it starts.
+    const isHlsUrl = (url: string): boolean => /\.m3u8(\?|#|$)/i.test(url);
+
+    const peeks = new Map<string, HlsQualityPeek | null>();
+    await Promise.all(
+      decrypted
+        .filter((e) => isHlsUrl(e.url))
+        .map(async (e) => {
+          // Same headers playback itself sends (Referer/Origin of the
+          // embed page): the live Lucy audit parsed the 2160p master with
+          // exactly these — some CDNs also REJECT a bare request.
+          peeks.set(
+            e.url,
+            await peekHlsQuality(e.url, {
+              Referer: `${MAIN_URL}/`,
+              Origin: MAIN_URL,
+            }).catch(() => null),
+          );
+        }),
+    );
+
+    for (const { name, data, url } of decrypted) {
+      const language = data.language?.toLowerCase() ?? 'en';
+
+      if (isHlsUrl(url)) {
+        // v1.0.9 — THE LADDER PEEK: the live Lucy audit found a
+        // 2160/1080/720/360 master hiding behind a quality-0 "Auto" row
+        // («ما بحصل دائماً على جودات متعددة»). Every master now carries
+        // its REAL best rung as `quality` (the quality-first UI sorts and
+        // labels by it) and its floor as `ladderMinHeight` (the START-LOW
+        // key). A media playlist (single rendition) falls to the URL
+        // height hint; a silent peek stays Auto, exactly as before.
+        const peek = peeks.get(url) ?? null;
+        const hint = peek ? 0 : qualityHintFromUrl(url);
+        const headers = {
+          Referer: `${MAIN_URL}/`,
+          Origin: MAIN_URL,
+        };
+        if (peek) {
+          const suffix =
+            peek.rungs > 1
+              ? `${peek.minHeight}–${peek.maxHeight}p`
+              : `${peek.maxHeight}p`;
+          onLink({
+            source: 'vidrock',
+            name: `${name} (Vidrock) · ${suffix}`,
+            url,
+            type: 'hls',
+            quality: peek.maxHeight,
+            ...(peek.rungs > 1 ? { ladderMinHeight: peek.minHeight } : {}),
+            referer: MAIN_URL,
+            headers,
+            language,
+          });
+          continue;
+        }
+        if (hint > 0) {
+          onLink({
+            source: 'vidrock',
+            name: `${name} (Vidrock) · ${hint}p`,
+            url,
+            type: 'hls',
+            quality: hint,
+            referer: MAIN_URL,
+            headers,
+            language,
+          });
+          continue;
+        }
         onLink({
           source: 'vidrock',
           name: `${name} (Vidrock) · تلقائي`,
@@ -149,11 +232,8 @@ export const vidrockProvider: TmdbDirectProvider = {
           type: 'hls',
           quality: 0,
           referer: MAIN_URL,
-          headers: {
-            Referer: `${MAIN_URL}/`,
-            Origin: MAIN_URL,
-          },
-          language: data.language?.toLowerCase() ?? 'en',
+          headers,
+          language,
         });
         continue;
       }
@@ -170,7 +250,7 @@ export const vidrockProvider: TmdbDirectProvider = {
             quality: rung.quality,
             referer: MAIN_URL,
             headers: { Referer: `${MAIN_URL}/`, Origin: MAIN_URL },
-            language: data.language?.toLowerCase() ?? 'en',
+            language,
           });
         }
       } else if (name.toLowerCase() !== 'atlas') {
@@ -182,7 +262,7 @@ export const vidrockProvider: TmdbDirectProvider = {
           quality: 0,
           referer: MAIN_URL,
           headers: { Referer: `${MAIN_URL}/`, Origin: MAIN_URL },
-          language: data.language?.toLowerCase() ?? 'en',
+          language,
         });
       }
     }
