@@ -180,8 +180,16 @@ export const SourceDiagnostics = ({
       `providers: ${providerLine || '-'}`,
       quarantined.length
         ? `quarantine: ${quarantined
-            .map((q) => providerDisplayName(q.providerId, q.providerName))
-            .join(', ')} — withheld, a higher-priority lane captured this episode`
+            .map((q) => {
+              const name = providerDisplayName(q.providerId, q.providerName);
+              // v1.0.7 — the reason travels WITH the lane: a plain
+              // higher-wave capture reads the standard line; the settle
+              // cap / emission-gate cases say exactly what happened.
+              const reason =
+                q.detail ?? 'a higher-priority lane captured this episode';
+              return `${name} — withheld, ${reason}`;
+            })
+            .join(' | ')}`
         : null,
       trace
         ? `youtube.names: ${trace.names.join(' | ')}`

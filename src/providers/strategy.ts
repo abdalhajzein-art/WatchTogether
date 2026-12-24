@@ -208,6 +208,19 @@ export const strategyWaveFor = (
  * a dead عرب سيد link) — only the content-BLIND identity tier is
  * quarantined this hard, because only it can pass every gate and
  * still be the wrong video.
+ *
+ * v1.0.7 — THE AIRTIGHT VERSION (the سلمى E85 follow-up report:
+ * `results=20 matched=1 identities=1` beside `YouTube: 0`, unexplained).
+ * "Found nothing" must mean the earlier lane truly SETTLED with nothing
+ * — not "its 60s budget fired while the CF solve kept grinding and the
+ * capture landed a minute late". The registry now enforces three locks
+ * on this tier: (1) it NEVER hedges — its search runs LIVE at its own
+ * door only; (2) the door WAITS (45s cap) for every earlier lane's
+ * underlying run to settle before deciding, and a late capture
+ * quarantines just like an on-time one; (3) an emission gate drops this
+ * tier's links outright if a higher wave ever captured — enforcement,
+ * not design. A late capture can no more seat a bait identity beside
+ * عرب سيد's link than an on-time one.
  */
 export const capturesOnlyWhenEarlierWavesFoundNothing = (
   provider: Provider,

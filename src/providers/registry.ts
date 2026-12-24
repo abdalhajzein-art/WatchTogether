@@ -137,6 +137,34 @@ export const setHedgeDelayForTests = (ms: number): void => {
 };
 
 /**
+ * Test seam (v1.0.7 suite): shrink the content-blind door's settle cap
+ * so the cap-expiry race is reproducible offline (production keeps the
+ * 45s default — one full CF-solve wait past a lane's own budget).
+ */
+let contentBlindSettleCapMs = 45_000;
+export const setSettleCapForTests = (ms: number): void => {
+  contentBlindSettleCapMs = Math.max(0, ms);
+};
+
+/**
+ * Test seam (v1.0.7 suite): override per-provider budgets so a fake
+ * lane can realistically outlive its OWN budget (the E85 field shape —
+ * عرب سيد's capture landing a minute LATE, from the background grind)
+ * without the suite waiting a real minute. `null` restores the
+ * strategy table.
+ */
+const budgetOverridesForTests = new Map<string, number>();
+export const setProviderBudgetsForTests = (
+  overrides: Record<string, number> | null,
+): void => {
+  budgetOverridesForTests.clear();
+  if (!overrides) return;
+  for (const [id, ms] of Object.entries(overrides)) {
+    budgetOverridesForTests.set(id, ms);
+  }
+};
+
+/**
  * Test seam: override the walk's GATE probe (the wave-end health
  * verdict). tsx loads these modules as frozen ESM namespaces, so a
  * suite cannot monkey-patch linkHealth from outside — the fake fleet's
@@ -161,6 +189,10 @@ export const setGateProbeForTests = (
 export interface QuarantinedLane {
   providerId: string;
   providerName: string;
+  /** v1.0.7 — why, when it was NOT a plain higher-wave capture: the
+   * settle cap expired while an earlier lane was still grinding, or
+   * the emission gate withheld identities a race tried to seat. */
+  detail?: string;
 }
 let lastQuarantinedLanes: QuarantinedLane[] = [];
 export const getLastQuarantinedLanes = (): QuarantinedLane[] =>
@@ -464,6 +496,28 @@ export const resolveAllLinks = async (
   );
 
   const links: ExtractorLink[] = [];
+
+  // v1.0.7 — THE AIRTIGHT LAW'S BOOKKEEPING (per-walk, all local):
+  //  • waveById — the strategy's wave number per participating lane.
+  //  • capturedProviders — who already seated ≥1 link in the live list
+  //    (by PROVIDER id, never by link.source — arabseed emits links
+  //    under other source ids like `vidara`).
+  //  • ranLive — whose wave officially entered and ran them LIVE.
+  //  • rawRuns / rawRunSettled — every lane's UNDERLYING run() promise,
+  //    including the ones that outlived their own budget and kept
+  //    grinding in the background (the E85 field shape), plus who has
+  //    truly settled — the content-blind door waits on these.
+  //  • gateDropped — identities the emission gate withheld (defense in
+  //    depth; nonzero only if a future refactor re-opens a race).
+  const waveById = new Map<string, StrategyWave>(
+    participants.map((p) => [p.id, waveOfProvider(p) as StrategyWave]),
+  );
+  const capturedProviders = new Set<string>();
+  const ranLive = new Set<string>();
+  const rawRuns = new Map<string, Promise<unknown>>();
+  const rawRunSettled = new Set<string>();
+  let gateDropped = 0;
+
   const progress = new Map<string, ProviderProgress>(
     participants.map((p) => [p.id, makeProgress(p, 'idle')]),
   );
@@ -472,9 +526,29 @@ export const resolveAllLinks = async (
       participants.map((p) => progress.get(p.id) ?? makeProgress(p, 'idle')),
     );
   const pushLink = (provider: Provider, link: ExtractorLink) => {
+    // v1.0.7 — THE EMISSION GATE (the airtight backstop): a content-blind
+    // tier link can NEVER surface beside a higher wave's capture. The
+    // door law below already keeps the tier shut; this converts that
+    // design into ENFORCEMENT — no code path (bucket adoption, a late
+    // live emit, a future hedge refactor) can seat a YouTube identity
+    // next to عرب سيد's link. The user's directive was a quarantine, not
+    // a preference: «لمنع يوتيوب من التقاط محتوى وهمي يحتوي نفس الاسم».
+    if (capturesOnlyWhenEarlierWavesFoundNothing(provider)) {
+      const myWave = waveById.get(provider.id);
+      const earlierCaptured =
+        myWave != null &&
+        [...capturedProviders].some(
+          (id) => (waveById.get(id) ?? 9) < myWave,
+        );
+      if (earlierCaptured) {
+        gateDropped += 1;
+        return;
+      }
+    }
     const current = progress.get(provider.id);
     if (current && current.linkCount >= maxPer) return;
     links.push(link);
+    capturedProviders.add(provider.id);
     if (current) current.linkCount += 1;
     opts.onLink?.(link, sortLinks(dedupeLinks([...links]), opts.userLang ?? 'ar'));
   };
@@ -510,11 +584,17 @@ export const resolveAllLinks = async (
   // exactly the case the prep pays for. A wave that fails fast (before
   // the delay) runs the next lane live exactly as before.
   //
-  // v1.0.6 — the hedge never stages a lane whose wave cannot open: the
-  // last-resort tier stays un-staged while an earlier wave already
-  // captured the episode (see the quarantine law below), so no search
-  // is burned and no trace counters accumulate for a lane that can
-  // never surface.
+  // v1.0.7 — the hedge never stages the CONTENT-BLIND tier at all: an
+  // empty `links` list at arm time can mean "found nothing" OR "still
+  // grinding past its own budget" — the E85 field report proved it live
+  // (عرب سيد's capture landed a minute LATE, the wave-3 hedge had
+  // legally armed on the still-empty list, and YouTube burned its whole
+  // 20s search plus a baffling `matched=1 identities=1` counter for an
+  // episode a higher lane already owned). The last-resort tier pays its
+  // search LIVE at its own door, after every earlier lane truly settled
+  // with nothing; a manual-only tier's latency is never worth one wasted
+  // search or one unexplained counter. Trusted tiers (Dailymotion, the
+  // foreign embed fleet, the open hosts) keep the hedge untouched.
   const stagedRuns = new Map<string, Promise<void>>();
   const stagedBuckets = new Map<string, ExtractorLink[]>();
   const stagedStatus = new Map<string, ProviderStatus>();
@@ -544,6 +624,10 @@ export const resolveAllLinks = async (
   // recovery stays where it belongs, in the player's failover walk and
   // rescue leg.
   const runOne = async (provider: Provider, staged = false) => {
+    // v1.0.7 — LIVE runs are recorded for the walk-end quarantine
+    // accounting: a content-blind lane that officially RAN (its wave's
+    // door legitimately opened) is never mistaken for a withheld one.
+    if (!staged) ranLive.add(provider.id);
     // Staged lanes are INVISIBLE: their links bucket up and their
     // progress lives in stagedStatus, never in the shared progress map —
     // the strict-priority visuals the user asked for stay intact.
@@ -620,27 +704,60 @@ export const resolveAllLinks = async (
       // stream identities only; the 120s BotGuard mint is dormant),
       // Dailymotion 60s (per-episode queries + the channel sweep),
       // arabseed 60s (the CF solve's headroom, v3.8.0).
-      await withTimeout(run(), providerTimeoutMs(provider));
+      //
+      // v1.0.7 — register the RAW run so the content-blind door can
+      // wait for the REAL end of a lane that outlived its own budget
+      // (the E85 field shape: the 60s cap fires, the CF solve keeps
+      // grinding, the capture lands a minute later — still a capture,
+      // still the law). The timeout below only ends the WAVE's wait;
+      // the run itself keeps going and its late links still surface
+      // through pushLink, exactly as before.
+      const rawPromise = run();
+      rawRuns.set(provider.id, rawPromise);
+      rawPromise
+        .catch(() => {}) // handled by withTimeout's own chain
+        .finally(() => rawRunSettled.add(provider.id));
+      await withTimeout(
+        rawPromise,
+        budgetOverridesForTests.get(provider.id) ?? providerTimeoutMs(provider),
+      );
     } catch {
       setStatus('error');
     }
-    if (bucket && bucket.length) stagedBuckets.set(provider.id, bucket);
+    // v1.0.7 — ALWAYS register the bucket, empty included: a staged
+    // lane whose budget fired with zero links can still land links
+    // LATER, and the content-blind door must be able to see them (a
+    // staged capture is a capture). Registration is by reference, so
+    // late pushes into the same array stay visible.
+    if (bucket) stagedBuckets.set(provider.id, bucket);
   };
 
-  /** Providers whose staged bucket was already surfaced (by wave entry
-   * or by the post-walk flush) — the double-push guard. */
+  /** Providers whose staged bucket was already (partially) surfaced —
+   * the double-push guard. v1.0.7: adoption is TAIL-AWARE — a staged
+   * lane that kept grinding past its budget can push MORE links into
+   * its bucket after its wave adopted, and the content-blind door (and
+   * only it — the v1.0.5 staged-flush stays repealed) surfaces that
+   * late tail before deciding anything. */
   const adoptedProviders = new Set<string>();
+  const adoptedCounts = new Map<string, number>();
 
-  /** Surface one provider's staged links + final status — only ever
-   * called when the walk officially enters that provider's wave. */
+  /** Surface one provider's staged links + final status — called when
+   * the walk officially enters that provider's wave, and by the
+   * content-blind door for late bucket additions. */
   const adoptStaged = (provider: Provider) => {
-    if (adoptedProviders.has(provider.id)) return;
-    adoptedProviders.add(provider.id);
     const bucket = stagedBuckets.get(provider.id) ?? [];
-    for (const link of bucket) pushLink(provider, link);
+    const surfaced = adoptedCounts.get(provider.id) ?? 0;
+    if (surfaced < bucket.length) {
+      for (const link of bucket.slice(surfaced)) pushLink(provider, link);
+      adoptedCounts.set(provider.id, bucket.length);
+    }
+    adoptedProviders.add(provider.id);
     const current = progress.get(provider.id);
     if (current) {
-      current.status = stagedStatus.get(provider.id) ?? 'done';
+      current.status =
+        (adoptedCounts.get(provider.id) ?? 0) > 0
+          ? 'done' // a lane that delivered links is done, not errored
+          : (stagedStatus.get(provider.id) ?? 'done');
     }
     emitProgress();
   };
@@ -653,6 +770,9 @@ export const resolveAllLinks = async (
   // next lane's search from scratch.
   // v1.0.6 — and the last-resort tier NEVER opens behind an earlier
   // wave's capture, healthy or not (the quarantine law above).
+  // v1.0.7 — and it never HEDGES either: the content-blind door SETTLES
+  // every earlier lane before it decides (see below), so the tier runs
+  // LIVE or never at all.
   const waves: StrategyWave[] = [1, 2, 3];
   let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHedge = (): void => {
@@ -665,26 +785,81 @@ export const resolveAllLinks = async (
     );
     if (!waveProviders.length) continue;
 
-    // v1.0.6 — THE LAST-RESORT CAPTURE QUARANTINE, at the wave's door.
-    // `links` can only hold captures from waves that already RAN (staged
-    // lanes bucket privately, later waves never started), so ANY link
-    // here means an earlier wave owns this episode. The content-blind
-    // tier stays shut behind it — the E88 report's `عرب سيد: 1 ·
-    // YouTube: 2` shape becomes impossible — and the note records the
-    // withheld lane for the source report.
-    if (
-      links.length > 0 &&
-      waveProviders.every(capturesOnlyWhenEarlierWavesFoundNothing)
-    ) {
-      // A pending hedge for this wave can never surface now.
-      clearHedge();
-      for (const p of waveProviders) {
-        lastQuarantinedLanes.push({
-          providerId: p.id,
-          providerName: p.name,
-        });
+    // v1.0.7 — THE CONTENT-BLIND DOOR: settle before deciding. The E85
+    // field report (v1.0.6 deployed) proved the residual hedge race
+    // live: عرب سيد's capture landed a minute LATE — past its own 60s
+    // budget, from the background grind — so wave 2 armed while
+    // `links` was still empty, the hedge legally burned YouTube's whole
+    // 20s search (`results=20 matched=1 identities=1` beside
+    // `YouTube: 0`, with NO note — the walk ended before this door),
+    // and the same race one step further re-opens the original E88
+    // breach: a late capture landing AFTER this door passed would seat
+    // YouTube's identities BESIDE the real link. So the door now:
+    //   1. quarantines immediately when an earlier wave already
+    //      captured (the v1.0.6 law, unchanged);
+    //   2. otherwise WAITS for every earlier lane's raw run to truly
+    //      settle (45s cap) — a late capture during the wait
+    //      quarantines too, and a late staged-bucket tail surfaces
+    //      FIRST (a staged capture is a capture);
+    //   3. if the cap expires with a lane still grinding, the tier
+    //      stays SHUT — the player's failover walk and rescue leg own
+    //      playback recovery — and the note says exactly that.
+    if (waveProviders.every(capturesOnlyWhenEarlierWavesFoundNothing)) {
+      const earlierProviders = participants.filter(
+        (p) => (waveOfProvider(p) ?? 9) < wave,
+      );
+      let settleDetail: string | null = null;
+      if (links.length === 0) {
+        const inFlight = earlierProviders.filter(
+          (p) => rawRuns.has(p.id) && !rawRunSettled.has(p.id),
+        );
+        if (inFlight.length) {
+          await new Promise<void>((resolve) => {
+            const cap = setTimeout(resolve, contentBlindSettleCapMs);
+            Promise.allSettled(
+              inFlight.map((p) => rawRuns.get(p.id) as Promise<unknown>),
+            ).then(() => {
+              clearTimeout(cap);
+              resolve();
+            });
+          });
+          // A staged earlier lane may have landed links into its bucket
+          // AFTER its wave adopted — surface that tail before deciding.
+          for (const p of earlierProviders) {
+            const bucket = stagedBuckets.get(p.id);
+            if (
+              stagedRuns.has(p.id) &&
+              bucket &&
+              bucket.length > (adoptedCounts.get(p.id) ?? 0)
+            ) {
+              adoptStaged(p);
+            }
+          }
+        }
+        if (
+          links.length === 0 &&
+          earlierProviders.some(
+            (p) => rawRuns.has(p.id) && !rawRunSettled.has(p.id),
+          )
+        ) {
+          settleDetail =
+            'an earlier lane was still resolving when the walk ended';
+        }
       }
-      continue; // this wave never runs; no wave after it can exist
+      if (links.length > 0 || settleDetail) {
+        // A pending hedge for this wave can never surface now.
+        clearHedge();
+        for (const p of waveProviders) {
+          lastQuarantinedLanes.push({
+            providerId: p.id,
+            providerName: p.name,
+            ...(settleDetail ? { detail: settleDetail } : {}),
+          });
+        }
+        continue; // this wave never runs; no wave after it can exist
+      }
+      // Door passed: the tier runs LIVE, right here — the hedge never
+      // pre-runs it (see the arming change below).
     }
 
     // Arm the next wave's background prep. The timer is cleared when the
@@ -696,14 +871,18 @@ export const resolveAllLinks = async (
       const nextProviders = participants.filter(
         (p) => waveOfProvider(p) === nextWave,
       );
-      // v1.0.6 — never pre-burn a quarantined tier's search either: while
-      // an earlier wave already captured the episode, the staged run
-      // could never surface, so the hedge stays disarmed (no wasted 20s
-      // YouTube search, no trace counters for a lane that never
-      // officially ran).
-      const nextWaveQuarantined =
-        links.length > 0 &&
-        nextProviders.every(capturesOnlyWhenEarlierWavesFoundNothing);
+      // v1.0.7 — the content-blind tier NEVER hedges — not behind a
+      // capture, not on an empty list either: "empty" at arm time can
+      // mean "found nothing" OR "still grinding past its budget" (the
+      // E85 field shape — the hedge legally armed and burned YouTube's
+      // 20s search for an episode عرب سيد captured a minute late). The
+      // last-resort tier pays its search LIVE at its own door, after
+      // every earlier lane truly settled with nothing. Trusted tiers
+      // (Dailymotion, the foreign embed fleet, the open hosts) keep
+      // their hedge untouched.
+      const nextWaveQuarantined = nextProviders.some(
+        capturesOnlyWhenEarlierWavesFoundNothing,
+      );
       if (nextProviders.length && !nextWaveQuarantined) {
         hedgeTimer = setTimeout(() => {
           hedgeTimer = null;
@@ -780,6 +959,42 @@ export const resolveAllLinks = async (
   // SEARCHED, the providers line counts what the walk let surface, and
   // the quarantine note (getLastQuarantinedLanes) names the withheld
   // lane in the report so the two can never be confused again.
+  //
+  // v1.0.7 — the one exemption the repeal needed: the CONTENT-BLIND
+  // DOOR may surface a staged earlier lane's late tail (adoptStaged
+  // above) before deciding — that is not a flush, that is the earlier
+  // wave's own capture arriving late, and it QUARANTINES the tier
+  // instead of sitting beside its identities. And since the hedge never
+  // stages the content-blind tier anymore, a dropped content-blind
+  // bucket is no longer reachable at all.
+
+  // v1.0.7 — UNIFORM QUARANTINE ACCOUNTING. A walk that ends BEFORE the
+  // content-blind door (the E85 field shape: the walk broke at wave 2's
+  // gate while عرب سيد's late capture was still grinding) used to ship
+  // `matched=1 identities=1` counters beside `YouTube: 0` with NO note —
+  // the report contradicted itself, and the user read the loophole as
+  // still open. Now every content-blind lane that never officially ran,
+  // while a higher wave captured the episode, gets the note — the E85
+  // report reads exactly like the E88 report: `youtube: not run` +
+  // `quarantine: … withheld`. (A lane that RAN legitimately — its door
+  // opened on a truly empty fleet — is never noted.)
+  for (const p of participants) {
+    if (!capturesOnlyWhenEarlierWavesFoundNothing(p)) continue;
+    if (ranLive.has(p.id) || adoptedProviders.has(p.id)) continue; // it ran
+    if (links.length === 0 && gateDropped === 0) continue; // nothing captured
+    if (lastQuarantinedLanes.some((q) => q.providerId === p.id)) continue;
+    lastQuarantinedLanes.push({
+      providerId: p.id,
+      providerName: p.name,
+      ...(gateDropped > 0
+        ? {
+            detail: `${gateDropped} same-name ${
+              gateDropped === 1 ? 'identity' : 'identities'
+            } withheld at the emission gate`,
+          }
+        : {}),
+    });
+  }
 
   // The walk is over — a healthy exit, a quarantined tier, or all waves
   // run — and providers that never ran must not leave the "X/N
