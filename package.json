@@ -1,6 +1,6 @@
 {
   "name": "watchtogether",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "main": "index.ts",
   "dependencies": {
     "@expo/html-elements": "^0.12.5",
