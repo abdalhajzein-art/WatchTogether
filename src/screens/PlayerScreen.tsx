@@ -727,9 +727,16 @@ export const PlayerScreen = ({
           }
           // v1.0.3 — MANUAL-ONLY YOUTUBE: a rescued identity is never
           // auto-played for Arabic-fleet content (the «مسلسل سلمى» fake
-          // law — see strategy.ts). The sheet's own resolve surfaces the
-          // same wave-3 rows as manual picks.
+          // law — see strategy.ts). v1.0.8 — but the finds no longer
+          // vanish: they MERGE into the sheet as clearly-labelled
+          // manual picks (the «لا مصادر» screen keeps its sheet button
+          // and its manual hint — the human gate finally has something
+          // to tap; the سلمى E88 live audit: the player tried the corpse,
+          // failed, and the rescue's identities died in a ref).
           if (meta && youtubeManualOnlyContent(meta)) {
+            if (rescued.length) {
+              providerLinksState.mergeLinks(rescued);
+            }
             setNoSource(true);
             return;
           }
@@ -740,7 +747,7 @@ export const PlayerScreen = ({
           });
         });
     },
-    [playProviderLink, providerMeta],
+    [playProviderLink, providerMeta, providerLinksState.mergeLinks],
   );
   // ── v3.8.2 — THE FAILOVER LAWS (src/providers/failover.ts) ───────────
   // The field report («حتى لو العمل اشتغل ما بينتقدم بيمشي او بيقلب

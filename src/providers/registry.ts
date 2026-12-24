@@ -41,7 +41,7 @@ import {
   strategyWaveFor,
   type StrategyWave,
 } from './strategy';
-import { probeFirstHealthy } from './linkHealth';
+import { probeFirstHealthy, probeLinkDetailed, type ProbeVerdict } from './linkHealth';
 import type {
   ExtractorLink,
   Provider,
@@ -179,6 +179,21 @@ export const setGateProbeForTests = (
 };
 
 /**
+ * Test seam (v1.0.8 suite): override the content-blind door's per-link
+ * VERDICT probe (the corpse-vs-unknown distinction — see the door below).
+ * Same frozen-namespace reasoning as the gate seam; `null` (the app's
+ * state) keeps the real probeLinkDetailed with its shared verdict cache.
+ */
+let verdictProbeForTests:
+  | ((link: ExtractorLink) => Promise<ProbeVerdict>)
+  | null = null;
+export const setVerdictProbeForTests = (
+  probe: ((link: ExtractorLink) => Promise<ProbeVerdict>) | null,
+): void => {
+  verdictProbeForTests = probe;
+};
+
+/**
  * v1.0.6 — THE LAST-RESORT QUARANTINE NOTE, for the source report: the
  * lanes the walk kept shut because an earlier wave already captured the
  * episode (strategy.ts → capturesOnlyWhenEarlierWavesFoundNothing).
@@ -197,6 +212,18 @@ export interface QuarantinedLane {
 let lastQuarantinedLanes: QuarantinedLane[] = [];
 export const getLastQuarantinedLanes = (): QuarantinedLane[] =>
   lastQuarantinedLanes;
+
+/**
+ * v1.0.8 — THE LAST-RESORT OPENING NOTE, for the source report. When the
+ * content-blind door opens over a fleet of VERIFIED CORPSES (the سلمى
+ * E88 live audit: the cdn.makeup file answered 404 on every range while
+ * the page still listed it — «عرب سيد: 1» counting a corpse), the walk
+ * NEEDS the report to say so, or the same counters (`عرب سيد: 1 ·
+ * YouTube: 2`) read as the original quarantine breach all over again.
+ * Lives for exactly one walk, like the quarantine note.
+ */
+let lastResortNote: string | null = null;
+export const getLastResortNote = (): string | null => lastResortNote;
 
 const makeProgress = (
   provider: Provider,
@@ -509,10 +536,15 @@ export const resolveAllLinks = async (
   //    truly settled — the content-blind door waits on these.
   //  • gateDropped — identities the emission gate withheld (defense in
   //    depth; nonzero only if a future refactor re-opens a race).
+  //  • waivedCorpseProviders — v1.0.8: higher-wave providers whose links
+  //    the door VERIFIED all dead (a corpse is not a capture). Their
+  //    “capture” no longer blocks the content-blind tier — not at the
+  //    door, not at the emission gate.
   const waveById = new Map<string, StrategyWave>(
     participants.map((p) => [p.id, waveOfProvider(p) as StrategyWave]),
   );
   const capturedProviders = new Set<string>();
+  const waivedCorpseProviders = new Set<string>();
   const ranLive = new Set<string>();
   const rawRuns = new Map<string, Promise<unknown>>();
   const rawRunSettled = new Set<string>();
@@ -538,7 +570,13 @@ export const resolveAllLinks = async (
       const earlierCaptured =
         myWave != null &&
         [...capturedProviders].some(
-          (id) => (waveById.get(id) ?? 9) < myWave,
+          (id) =>
+            (waveById.get(id) ?? 9) < myWave &&
+            // v1.0.8 — a waived corpse is not a capture: when the door
+            // verified the higher tier dead on the wire, this tier
+            // earned its open and its identities seat beside the
+            // corpses (the E88 live shape, now on purpose).
+            !waivedCorpseProviders.has(id),
         );
       if (earlierCaptured) {
         gateDropped += 1;
@@ -564,6 +602,7 @@ export const resolveAllLinks = async (
   resetYoutubeTrace();
   resetOpenHostDiagnostics();
   lastQuarantinedLanes = [];
+  lastResortNote = null;
 
   emitProgress();
 
@@ -785,78 +824,133 @@ export const resolveAllLinks = async (
     );
     if (!waveProviders.length) continue;
 
-    // v1.0.7 — THE CONTENT-BLIND DOOR: settle before deciding. The E85
-    // field report (v1.0.6 deployed) proved the residual hedge race
-    // live: عرب سيد's capture landed a minute LATE — past its own 60s
-    // budget, from the background grind — so wave 2 armed while
+    // v1.0.7 → v1.0.8 — THE CONTENT-BLIND DOOR. Settle, then verdict,
+    // then decide. The E85 field report (v1.0.6) proved the residual
+    // hedge race live: عرب سيد's capture landed a minute LATE — past its
+    // own 60s budget, from the background grind — so wave 2 armed while
     // `links` was still empty, the hedge legally burned YouTube's whole
-    // 20s search (`results=20 matched=1 identities=1` beside
-    // `YouTube: 0`, with NO note — the walk ended before this door),
-    // and the same race one step further re-opens the original E88
-    // breach: a late capture landing AFTER this door passed would seat
-    // YouTube's identities BESIDE the real link. So the door now:
-    //   1. quarantines immediately when an earlier wave already
-    //      captured (the v1.0.6 law, unchanged);
-    //   2. otherwise WAITS for every earlier lane's raw run to truly
-    //      settle (45s cap) — a late capture during the wait
-    //      quarantines too, and a late staged-bucket tail surfaces
-    //      FIRST (a staged capture is a capture);
-    //   3. if the cap expires with a lane still grinding, the tier
-    //      stays SHUT — the player's failover walk and rescue leg own
-    //      playback recovery — and the note says exactly that.
+    // 20s search, and the walk ended before this door: no note,
+    // unexplained counters. And the سلمى E88 LIVE audit (v1.0.8, the
+    // user's «حاكِ التطبيق لا الكود»: the player tries and fails)
+    // proved the opposite hole: the cdn.makeup file behind «عرب سيد: 1»
+    // answered **404 on every range** — a VERIFIED CORPSE the page still
+    // lists — while the door read `links.length > 0` as a capture and
+    // quarantined the last resort behind a dead link, leaving the
+    // player nothing to try («المشغل يحاول الالتقاط بعدها يفشل»).
+    //
+    // THE REFINED LAW — a CORPSE is not a CAPTURE:
+    //   1. SETTLE (v1.0.7): wait for every earlier lane's raw run (45s
+    //      cap); surface any late staged-bucket tail first.
+    //   2. VERDICT the earlier links (the shared probe cache — the
+    //      wave gate's own rounds already seeded it):
+    //        • any HEALTHY → a capture. Quarantine (v1.0.6 law).
+    //        • any TIMEOUT/UNKNOWN → might be a slow-but-real link.
+    //          Quarantine (the ORIGINAL E88 law — a bait identity must
+    //          never sit beside a possibly-real link).
+    //        • any lane still grinding past the cap → Quarantine with
+    //          the detail note (v1.0.7 law — its late capture is still
+    //          more real than any identity).
+    //        • ALL definitively dead (4xx/5xx/HTML at headers) and all
+    //          settled → THE DOOR OPENS. This is the guaranteed-playback
+    //          law («مصدر أسوأ لكنه حي يتفوق على جثة أفضل موجة»)
+    //          extended to the content-blind tier through the only lens
+    //          that can: DEFINITIVE death, never a timeout. The v1.0.3
+    //          manual-only law keeps the human as the content gate.
+    //   3. The opening is RECORDED (lastResortNote) so the source report
+    //      explains why YouTube rows sit beside «عرب سيد: 1» — the
+    //      original report shape, now with its reason attached.
     if (waveProviders.every(capturesOnlyWhenEarlierWavesFoundNothing)) {
       const earlierProviders = participants.filter(
         (p) => (waveOfProvider(p) ?? 9) < wave,
       );
-      let settleDetail: string | null = null;
-      if (links.length === 0) {
-        const inFlight = earlierProviders.filter(
+      const stillGrinding = (): Provider[] =>
+        earlierProviders.filter(
           (p) => rawRuns.has(p.id) && !rawRunSettled.has(p.id),
         );
-        if (inFlight.length) {
-          await new Promise<void>((resolve) => {
-            const cap = setTimeout(resolve, contentBlindSettleCapMs);
-            Promise.allSettled(
-              inFlight.map((p) => rawRuns.get(p.id) as Promise<unknown>),
-            ).then(() => {
-              clearTimeout(cap);
-              resolve();
-            });
+
+      // 1. SETTLE — wait for the real end of any lane still grinding
+      // (past-budget runs keep running; their late captures are real).
+      const inFlight = stillGrinding();
+      if (inFlight.length) {
+        await new Promise<void>((resolve) => {
+          const cap = setTimeout(resolve, contentBlindSettleCapMs);
+          Promise.allSettled(
+            inFlight.map((p) => rawRuns.get(p.id) as Promise<unknown>),
+          ).then(() => {
+            clearTimeout(cap);
+            resolve();
           });
-          // A staged earlier lane may have landed links into its bucket
-          // AFTER its wave adopted — surface that tail before deciding.
-          for (const p of earlierProviders) {
-            const bucket = stagedBuckets.get(p.id);
-            if (
-              stagedRuns.has(p.id) &&
-              bucket &&
-              bucket.length > (adoptedCounts.get(p.id) ?? 0)
-            ) {
-              adoptStaged(p);
-            }
+        });
+        // A staged earlier lane may have landed links into its bucket
+        // AFTER its wave adopted — surface that tail before deciding.
+        for (const p of earlierProviders) {
+          const bucket = stagedBuckets.get(p.id);
+          if (
+            stagedRuns.has(p.id) &&
+            bucket &&
+            bucket.length > (adoptedCounts.get(p.id) ?? 0)
+          ) {
+            adoptStaged(p);
           }
         }
-        if (
-          links.length === 0 &&
-          earlierProviders.some(
-            (p) => rawRuns.has(p.id) && !rawRunSettled.has(p.id),
-          )
-        ) {
-          settleDetail =
-            'an earlier lane was still resolving when the walk ended';
-        }
       }
-      if (links.length > 0 || settleDetail) {
-        // A pending hedge for this wave can never surface now.
-        clearHedge();
-        for (const p of waveProviders) {
-          lastQuarantinedLanes.push({
-            providerId: p.id,
-            providerName: p.name,
-            ...(settleDetail ? { detail: settleDetail } : {}),
-          });
+      const grinding = stillGrinding();
+
+      // 2. VERDICT + DECIDE.
+      let quarantineDetail: string | null = null;
+      if (links.length > 0) {
+        // v1.0.8 — A CORPSE IS NOT A CAPTURE: verdict every earlier
+        // link (≤16, the wave gate's own budget; the shared cache
+        // answers definitive deaths and healthy links instantly, so
+        // this only pays the wire for never-cached timeouts).
+        const verdicts = await Promise.all(
+          links.slice(0, 16).map((l) =>
+            (verdictProbeForTests ?? probeLinkDetailed)(l).catch(
+              () => ({ ok: false, reason: 'timeout' as const }) as ProbeVerdict,
+            ),
+          ),
+        );
+        const anyAlive = verdicts.some((v) => v.ok);
+        const anyUnknown = verdicts.some((v) => !v.ok && v.reason === 'timeout');
+        if (!anyAlive && !anyUnknown && grinding.length === 0) {
+          // Every earlier link verified DEAD on the wire and every
+          // earlier lane settled: the episode is NOT captured by the
+          // higher tiers — the last resort may serve it (manual-only,
+          // v1.0.3). Record WHY, or the report reads like the bug; and
+          // WAIVE the corpses so the emission gate seats this tier's
+          // identities beside them (a corpse is not a capture).
+          lastResortNote =
+            'opened over verified corpses — every earlier link answered dead on the wire';
+          for (const id of capturedProviders) {
+            if ((waveById.get(id) ?? 9) < wave) {
+              waivedCorpseProviders.add(id);
+            }
+          }
+        } else {
+          quarantineDetail =
+            anyAlive || anyUnknown
+              ? null // a plain capture/unknown — the standard note
+              : 'an earlier lane was still resolving when the walk ended';
         }
-        continue; // this wave never runs; no wave after it can exist
+      } else if (grinding.length) {
+        quarantineDetail =
+          'an earlier lane was still resolving when the walk ended';
+      }
+
+      if (links.length > 0 || quarantineDetail) {
+        if (!lastResortNote) {
+          // A pending hedge for this wave can never surface now.
+          clearHedge();
+          for (const p of waveProviders) {
+            lastQuarantinedLanes.push({
+              providerId: p.id,
+              providerName: p.name,
+              ...(quarantineDetail ? { detail: quarantineDetail } : {}),
+            });
+          }
+          continue; // this wave never runs; no wave after it can exist
+        }
+        // lastResortNote set → the door OPENS below (corpse fleet).
       }
       // Door passed: the tier runs LIVE, right here — the hedge never
       // pre-runs it (see the arming change below).

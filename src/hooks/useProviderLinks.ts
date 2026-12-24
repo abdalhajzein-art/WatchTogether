@@ -24,6 +24,10 @@ export interface ProviderLinksState {
   /** Total links found (before dedupe). */
   rawCount: number;
   reload: () => void;
+  /** v1.0.8 — merge externally-discovered links (the player's YouTube
+   * rescue) into the live list: deduped, re-sorted, rendered by the
+   * sheet immediately. */
+  mergeLinks: (extra: ExtractorLink[]) => void;
 }
 
 export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
@@ -93,6 +97,26 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
     setNonce((n) => n + 1);
   }, []);
 
+  /**
+   * v1.0.8 — THE RESCUE'S MERGE SEAM. The player's runYoutubeRescue
+   * discovers identities AFTER the walk settled (every walk link died
+   * at playback) — and for manual-only content (v1.0.3) they must land
+   * in the SHEET as clearly-labelled manual picks, or the human gate
+   * has nothing to tap (the سلمى E88 live audit: the player tried the
+   * corpse, failed, and the rescue's finds vanished into a ref). This
+   * merge keeps them visible; auto-play still never touches them
+   * (autoPlayableLinks filters type 'youtube' for Arabic content).
+   */
+  const mergeLinks = useCallback((extra: ExtractorLink[]) => {
+    if (!extra.length) return;
+    setLinks((prev) =>
+      sortLinks(
+        dedupeLinks([...prev, ...extra]),
+        getLanguage() === 'ar' ? 'ar' : 'en',
+      ),
+    );
+  }, []);
+
   return useMemo(
     () => ({
       links: dedupeLinks(links),
@@ -101,8 +125,9 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
       error,
       rawCount: links.length,
       reload,
+      mergeLinks,
     }),
-    [links, progress, loading, error, reload],
+    [links, progress, loading, error, reload, mergeLinks],
   );
 };
 

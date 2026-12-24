@@ -221,6 +221,21 @@ export const strategyWaveFor = (
  * tier's links outright if a higher wave ever captured — enforcement,
  * not design. A late capture can no more seat a bait identity beside
  * عرب سيد's link than an on-time one.
+ *
+ * v1.0.8 — THE CORPSE LENS (the سلمى E88 LIVE audit — the user's
+ * «حاكِ التطبيق، لا الكود»: the player tried and failed while the
+ * report said `عرب سيد: 1`). The cdn.makeup file behind that "1"
+ * answered **404 on every range** — a VERIFIED CORPSE the episode page
+ * still lists — and the "zero links" quarantine read the corpse as a
+ * capture, so the last resort stayed shut and the player had nothing.
+ * The law now separates the two deaths a probe can report: a TIMEOUT
+ * is UNKNOWN (might be a slow-but-real link — quarantines, the original
+ * E88 law) while a DEFINITIVE 4xx/5xx/HTML verdict is a corpse, and a
+ * corpse is NOT a capture — when every earlier link is verified dead
+ * and every earlier lane settled, the last resort opens (manual-only,
+ * v1.0.3 keeps the human as the content gate), the corpses are WAIVED
+ * at the emission gate, and the source report's `last-resort:` line
+ * says exactly why YouTube rows sit beside «عرب سيد: 1».
  */
 export const capturesOnlyWhenEarlierWavesFoundNothing = (
   provider: Provider,

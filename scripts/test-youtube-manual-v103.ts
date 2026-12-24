@@ -140,10 +140,12 @@ expect(
   player.match(/autoPlayableLinks\(/g)?.length ?? 0,
   3,
 );
-// The rescue leg never auto-plays a rescued identity for manual-only content.
+// The rescue leg never auto-plays a rescued identity for manual-only
+// content. v1.0.8: the finds MERGE into the sheet first (manual picks),
+// then the honest no-source state — still never playProviderLink.
 expect(
   'rescue leg has the manual-only gate before playProviderLink',
-  /if \(meta && youtubeManualOnlyContent\(meta\)\) \{\s*setNoSource\(true\);\s*return;\s*\}\s*setEffectiveResumeFrom/.test(
+  /if \(meta && youtubeManualOnlyContent\(meta\)\) \{\s*if \(rescued\.length\) \{\s*providerLinksState\.mergeLinks\(rescued\);\s*\}\s*setNoSource\(true\);\s*return;\s*\}\s*setEffectiveResumeFrom/.test(
     player,
   ),
   true,

@@ -11,7 +11,7 @@ import { getYoutubeTrace } from '@/src/providers/arabic/youtube';
 import { getYoutubeNativeTrace } from '@/src/providers/arabic/youtubeNative';
 import { getArabseedTrace } from '@/src/providers/arabic/arabseed';
 import { getOpenHostDiagnostics } from '@/src/providers/arabic/openHosts';
-import { getLastQuarantinedLanes } from '@/src/providers/registry';
+import { getLastQuarantinedLanes, getLastResortNote } from '@/src/providers/registry';
 import type { ProviderProgress } from '@/src/providers/registry';
 
 interface SourceDiagnosticsProps {
@@ -58,6 +58,11 @@ export const SourceDiagnostics = ({
   // field report separates «يوتيوب لم يُفتح أصلاً» (this note) from
   // «يوتيوب فُتح ولم يجد» (a real trace with matched=0).
   const quarantined = getLastQuarantinedLanes();
+  // v1.0.8 — when the content-blind door opened over a fleet of VERIFIED
+  // corpses (the سلمى E88 live audit: «عرب سيد: 1» counting a 404), the
+  // report must say so — the counters alone read exactly like the
+  // original quarantine breach.
+  const lastResort = getLastResortNote();
 
   const arabseedLine = useMemo(() => {
     if (!arabseed) return null;
@@ -191,6 +196,9 @@ export const SourceDiagnostics = ({
             })
             .join(' | ')}`
         : null,
+      lastResort
+        ? `last-resort: ${providerDisplayName('youtube')} ${lastResort}`
+        : null,
       trace
         ? `youtube.names: ${trace.names.join(' | ')}`
         : 'youtube: not run',
@@ -244,7 +252,7 @@ export const SourceDiagnostics = ({
       arabseedLine,
     ].filter(Boolean);
     return lines.join('\n');
-  }, [context, providerLine, trace, arabseedLine, quarantined]);
+  }, [context, providerLine, trace, arabseedLine, quarantined, lastResort]);
 
   const share = () => {
     void Share.share({ message: report }).catch(() => {});
