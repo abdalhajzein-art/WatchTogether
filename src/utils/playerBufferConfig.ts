@@ -64,7 +64,10 @@ export const toAndroidBufferConfig = (
     // visibly sooner, and the forward-buffer window above still protects
     // flaky connections mid-stream.
     bufferForPlaybackMs: 1500,
-    bufferForPlaybackAfterRebufferMs: 3000,
+    // Slightly firmer rebuffer resume cushion (4s vs 3s) prevents rapid
+    // stall->play->stall oscillation on variable/congested connections
+    // while keeping initial first-frame start fast at 1.5s.
+    bufferForPlaybackAfterRebufferMs: 4000,
     // v4.7.0 — keep 10 s BEHIND the playhead in memory: a quick rewind
     // (the ±10 s buttons, a small scrub) then replays from the buffer
     // instead of re-hitting a throttled CDN for bytes it just served.

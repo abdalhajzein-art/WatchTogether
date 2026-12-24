@@ -30,6 +30,7 @@ import {
   type VideoAspect,
 } from '@/src/hooks/useVideoAspect';
 import type { Variant } from '@/src/utils/hlsVariants';
+import { buildUnifiedQualityMenu } from '@/src/utils/unifiedQuality';
 import { TV_FOCUS_BORDER_CLASSNAME } from '@/src/utils/tv';
 
 /** Session-only — resets to `1` (Normal) every time a new video is opened,
@@ -115,6 +116,10 @@ interface PlayerSettingsDrawerProps {
   engineServers?: EngineServerGroup[];
   /** linkId of the engine link currently playing. */
   activeEngineLinkId?: string | null;
+  /** Optional height currently pinned on the active HLS master playlist. */
+  activeEnginePinHeight?: number | null;
+  /** Hide server chips by default so users only see clean qualities. */
+  showServerChips?: boolean;
   onSelectEngineQuality?: (option: EngineQualityOption) => void;
   /** Label of the engine quality being watched (e.g. "1080p"), shown as
    *  the quality row's value when the stream has no in-player ladder. */
@@ -177,6 +182,8 @@ export const PlayerSettingsDrawer = ({
   engineQualities = [],
   engineServers = [],
   activeEngineLinkId,
+  activeEnginePinHeight = null,
+  showServerChips = false,
   onSelectEngineQuality,
   liveSourceQuality = false,
   activeEngineLabel = null,
@@ -231,25 +238,33 @@ export const PlayerSettingsDrawer = ({
   // Unknown stays unknown — never a lying label. v4.6.4 — a ladder-less
   // LIVE source shows "Auto": that IS the truth (the player adapts to the
   // one rendition the broadcaster streams).
+  const unifiedQuality = buildUnifiedQualityMenu({
+    variants,
+    selectedVariantUri,
+    engineQualities,
+    activeEngineLinkId,
+    activeEnginePinHeight,
+    activeEngineLabel,
+    liveSourceQuality,
+    autoLabel: tt('pv.auto'),
+    adaptiveLabel: tt('pv.adaptive'),
+  });
   const qualityValue =
-    selectedVariantUri != null
-      ? variants.find((v) => v.uri === selectedVariantUri)?.label ?? tt('pv.auto')
-      : variants.length === 1
-        ? variants[0].label
-        : variants.length > 1
-          ? tt('pv.auto')
-          : activeEngineLabel ??
-            (liveSourceQuality ? tt('pv.auto') : tt('pv.unknown'));
-  // The row shows whenever there is anything to say: a real choice in this
-  // stream's ladder, qualities from other sources, the single quality
-  // being watched, or a live channel whose source decides the quality
-  // (honesty beats hiding).
+    unifiedQuality.activeLabel ??
+    (liveSourceQuality ? tt('pv.auto') : tt('pv.unknown'));
+  // The row shows whenever there is anything to say: a unified choice list,
+  // a single quality being watched, or a live channel whose source decides
+  // the quality (honesty beats hiding).
   const showQualityRow =
+    unifiedQuality.rows.length > 0 ||
     variants.length > 0 ||
     engineQualities.length > 0 ||
     !!activeEngineLabel ||
     liveSourceQuality;
-  const singleQuality = variants.length === 1 ? variants[0] : null;
+  const singleQuality =
+    variants.length === 1 && unifiedQuality.rows.length <= 1
+      ? variants[0]
+      : null;
   const subtitleValue =
     selectedSubtitleId == null
       ? tt('pv.off')
@@ -367,115 +382,77 @@ export const PlayerSettingsDrawer = ({
                   {tt('pv.qualityRoomNote')}
                 </Text>
               )}
-              {/* v2.7.0 — the server chips: one tap = instant switch to that
-                  server's best link, position preserved (the same
-                  `onSelectEngineQuality` path as the rows below). */}
-              {engineServers.length > 0 && onSelectEngineQuality && (
-                <Box className="mb-3">
-                  <Text
-                    size="2xs"
-                    bold
-                    className="mb-2 px-2 uppercase tracking-wide text-muted-foreground"
-                  >
-                    {tt('pv.servers')}
-                  </Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ paddingHorizontal: 4, gap: 8 }}
-                  >
-                    {engineServers.map((group) => (
-                      <ServerChip
-                        key={group.key}
-                        name={group.name}
-                        count={group.count}
-                        active={group.active}
-                        onPress={() => {
-                          onSelectEngineQuality(group.best);
-                          setActiveCategory(null);
-                        }}
-                      />
-                    ))}
-                  </ScrollView>
-                </Box>
-              )}
-              {variants.length > 1 && (
-                <OptionRow
-                  label={tt('pv.auto')}
-                  hint={tt('pv.adaptive')}
-                  active={selectedVariantUri == null}
-                  hasTVPreferredFocus
-                  onPress={() => {
-                    onSelectQuality(null);
-                    setActiveCategory(null);
-                  }}
-                />
-              )}
-              {variants.length > 1 &&
-                variants.map((v) => (
-                  <OptionRow
-                    key={v.uri}
-                    label={v.label}
-                    hint={formatBitrate(v.bandwidth)}
-                    active={selectedVariantUri === v.uri}
-                    onPress={() => {
-                      onSelectQuality(v);
-                      setActiveCategory(null);
-                    }}
-                  />
-                ))}
-              {singleQuality && variants.length <= 1 && (
-                <>
-                  <OptionRow
-                    label={singleQuality.label}
-                    hint={formatBitrate(singleQuality.bandwidth) || undefined}
-                    active
-                    hasTVPreferredFocus
-                    onPress={() => setActiveCategory(null)}
-                  />
-                  {engineQualities.length === 0 && (
-                    <Text size="xs" className="px-3 pb-1 text-muted-foreground">
-                      {liveSourceQuality
-                        ? tt('pv.sourceDecides')
-                        : tt('pv.singleQualityHint')}
+              {/* Server chips hidden by default so users only see clean,
+                  unified qualities without internal provider jargon. */}
+              {showServerChips &&
+                engineServers.length > 0 &&
+                onSelectEngineQuality && (
+                  <Box className="mb-3">
+                    <Text
+                      size="2xs"
+                      bold
+                      className="mb-2 px-2 uppercase tracking-wide text-muted-foreground"
+                    >
+                      {tt('pv.servers')}
                     </Text>
-                  )}
-                </>
-              )}
-              {/* v4.6.4 — a live ladder-less source with nothing selectable:
-                  the honest answer to «ليش هي القناة ما بتوفر جودات؟» — the
-                  broadcaster streams one rendition; the player adapts. */}
-              {variants.length === 0 &&
-                liveSourceQuality &&
-                !singleQuality &&
-                engineQualities.length === 0 &&
-                !activeEngineLabel && (
-                  <Text
-                    size="xs"
-                    className="px-3 pb-2 pt-2 text-muted-foreground"
-                  >
-                    {tt('pv.sourceDecides')}
-                  </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ paddingHorizontal: 4, gap: 8 }}
+                    >
+                      {engineServers.map((group) => (
+                        <ServerChip
+                          key={group.key}
+                          name={group.name}
+                          count={group.count}
+                          active={group.active}
+                          onPress={() => {
+                            onSelectEngineQuality(group.best);
+                            setActiveCategory(null);
+                          }}
+                        />
+                      ))}
+                    </ScrollView>
+                  </Box>
                 )}
-              {variants.length === 0 && activeEngineLabel && !singleQuality && (
+              {unifiedQuality.rows.map((row, idx) => (
                 <OptionRow
-                  label={activeEngineLabel}
-                  active
-                  hasTVPreferredFocus
-                  onPress={() => setActiveCategory(null)}
-                />
-              )}
-              {engineQualities.map((q) => (
-                <OptionRow
-                  key={q.id}
-                  label={q.label}
-                  active={q.id === activeEngineLinkId}
+                  key={row.key}
+                  label={row.label}
+                  hint={row.hint}
+                  active={row.active}
+                  hasTVPreferredFocus={idx === 0}
                   onPress={() => {
-                    onSelectEngineQuality?.(q);
+                    if (row.kind === 'auto') {
+                      if (row.target === 'engine' && row.engineOption) {
+                        onSelectEngineQuality?.(row.engineOption);
+                      } else {
+                        onSelectQuality(null);
+                      }
+                    } else if (row.kind === 'variant') {
+                      onSelectQuality(row.variant);
+                    } else {
+                      onSelectEngineQuality?.(row.option);
+                    }
                     setActiveCategory(null);
                   }}
                 />
               ))}
+              {singleQuality && unifiedQuality.rows.length <= 1 && (
+                <Text size="xs" className="px-3 pb-1 text-muted-foreground">
+                  {liveSourceQuality
+                    ? tt('pv.sourceDecides')
+                    : tt('pv.singleQualityHint')}
+                </Text>
+              )}
+              {unifiedQuality.rows.length === 0 && liveSourceQuality && (
+                <Text
+                  size="xs"
+                  className="px-3 pb-2 pt-2 text-muted-foreground"
+                >
+                  {tt('pv.sourceDecides')}
+                </Text>
+              )}
             </VStack>
           )}
 

@@ -54,6 +54,8 @@ import {
   type TmdbMeta,
 } from '@/src/providers/types';
 import { qualityLabel } from '@/src/providers/quality';
+import { buildEngineQualityOptions } from '@/src/utils/unifiedQuality';
+import { clearEmbedScrapeFailures } from '@/src/services/EmbedScrapeService';
 import { orderForStart } from '@/src/providers/registry';
 import {
   autoPlayableLinks,
@@ -654,6 +656,7 @@ export const PlayerScreen = ({
     sameLinkRetriesRef.current = new Map();
     setSource(null);
     setNoSource(false);
+    clearEmbedScrapeFailures();
     providerLinksState.reload();
   }, [providerLinksState]);
 
@@ -989,57 +992,17 @@ export const PlayerScreen = ({
    * SAME `handleSelectEngineQuality` → `playProviderLink` path, which
    * pins the rung ON THE MASTER (`pinHeight`, v1.0.10) — demuxed audio
    * groups stay alive and the room clock is untouched. */
-  const providerQualities = useMemo<EngineQualityOption[]>(() => {
-    const seen = new Set<number>();
-    const out: EngineQualityOption[] = [];
-    for (const link of providerLinksState.links) {
-      if (link.quality <= 0) continue;
-      if (seen.has(link.quality)) continue;
-      seen.add(link.quality);
-      out.push({
-        id: providerLinkId(link),
-        label: qualityLabel(link.quality),
-        link,
-      });
-    }
-    // v1.0.12 — the peeked ladder's OTHER rungs as pickable rows
-    // (never for a downloaded local file — it has no ladder).
-    if (!playingDownloaded) {
-      for (const link of providerLinksState.links) {
-        const heights = link.ladderHeights;
-        if (!heights?.length) continue;
-        for (const h of heights) {
-          if (seen.has(h)) continue;
-          seen.add(h);
-          out.push({
-            id: `${providerLinkId(link)}#rung${h}`,
-            label: qualityLabel(h),
-            link,
-            pinHeight: h,
-          });
-        }
-      }
-    }
-    const auto = providerLinksState.links.find((l) => l.type === 'hls');
-    if (auto) {
-      out.push({
-        id: providerLinkId(auto),
-        label: tt('src.autoHls'),
-        link: auto,
-      });
-    }
-    // v4.3.0 — every matched YouTube upload is its own row (same video,
-    // different channel/copy). The native resolver supplies the ladder.
-    for (const link of providerLinksState.links) {
-      if (link.type !== 'youtube') continue;
-      out.push({
-        id: providerLinkId(link),
-        label: link.name || tt('src.youtubeEmbed'),
-        link,
-      });
-    }
-    return out;
-  }, [providerLinksState.links, tt, playingDownloaded]);
+  const providerQualities = useMemo<EngineQualityOption[]>(
+    () =>
+      buildEngineQualityOptions({
+        links: providerLinksState.links,
+        linkIdOf: providerLinkId,
+        includeLadderRungs: !playingDownloaded,
+        autoLabel: tt('pv.auto'),
+        youtubeLabel: tt('src.youtubeEmbed'),
+      }),
+    [providerLinksState.links, tt, playingDownloaded],
+  );
 
   /** v2.7.0 — engine results grouped per SERVER (the chips row in the
    *  drawer + the source sheet). Links arrive quality-sorted, so a
@@ -1080,21 +1043,29 @@ export const PlayerScreen = ({
    *  resuming near the current playhead. */
   const handleSelectEngineQuality = useCallback(
     (option: EngineQualityOption, resumeFromSeconds: number) => {
-      if (option.id === activeLinkId) return;
+      const currentUri =
+        typeof source === 'object' && source && typeof source.uri === 'string'
+          ? source.uri
+          : null;
+      const currentPin =
+        typeof source === 'object' && source
+          ? ((source as { pinHeight?: number }).pinHeight ?? 0)
+          : 0;
+      const nextPin = option.pinHeight ?? 0;
+      // Same exact URL and same pin: genuine no-op.
+      if (currentUri === option.link.url && currentPin === nextPin) return;
       setSourceSheetVisible(false);
       setEffectiveResumeFrom(resumeFromSeconds);
       playProviderLink(
         {
           link: option.link,
           headers: linkHeaders(option.link),
-          // v1.0.12 — a rung row pins its height ON THE MASTER (the
-          // v1.0.10 law) instead of swapping the link.
-          ...(option.pinHeight ? { pinHeight: option.pinHeight } : {}),
+          ...(nextPin > 0 ? { pinHeight: nextPin } : {}),
         },
         { silent: true },
       );
     },
-    [activeLinkId, playProviderLink],
+    [source, playProviderLink],
   );
 
   // Shared reset for target switches (episode change, party content): a
@@ -1568,18 +1539,6 @@ export const PlayerScreen = ({
         <Text className="mt-4 text-center text-muted-foreground">
           {tt('pc.findingStream')}
         </Text>
-        {providerLinksState.progress.length > 0 ? (
-          <Text size="xs" className="mt-1 text-muted-foreground">
-            {tt('src.searchingCount', {
-              done: String(
-                providerLinksState.progress.filter(
-                  (p) => p.status === 'done' || p.status === 'error',
-                ).length,
-              ),
-              total: String(providerLinksState.progress.length),
-            })}
-          </Text>
-        ) : null}
       </Center>
       <Pressable
         onPress={() => void restoreOrientationThen(() => goBackIfMounted())}

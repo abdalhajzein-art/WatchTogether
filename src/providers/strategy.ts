@@ -259,6 +259,11 @@ export const providerTimeoutMs = (provider: Provider): number => {
       return 20_000;
     case 'dailymotion':
       return 60_000;
+    case 'embed:vidfast':
+      // Cold VidFast scrape runs up to 42s + 15s page-load allowance (57s).
+      // Keep the registry budget above it so VidFast is never prematurely
+      // marked errored right before its master playlist arrives.
+      return 60_000;
     case 'arabseed':
       // v3.8.0 — 60s (was 25). The 25s cap was the REASON the CF solve
       // never landed on the challenged device: http.ts fires the solver

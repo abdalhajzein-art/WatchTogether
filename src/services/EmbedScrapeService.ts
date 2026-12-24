@@ -85,8 +85,9 @@ const PAGE_LOAD_ALLOWANCE_MS = 15_000;
 const RESULT_TTL_MS = 20 * 60 * 1000;
 
 /** How long a NEGATIVE verdict (scrape failed) blocks that server+content
- * pair — every failover re-resolve would otherwise re-burn ~24s on it. */
-const NEGATIVE_TTL_MS = 10 * 60 * 1000;
+ * pair — short enough that a transient network hiccup does not banish a
+ * healthy server like VidFast for an entire movie. */
+const NEGATIVE_TTL_MS = 2 * 60 * 1000;
 
 /** How many hidden scraper slots the host mounts (see EmbedScrapeHost). */
 export const EMBED_SCRAPE_SLOTS = 2;
@@ -197,15 +198,11 @@ export const scrapeEmbedServer = (
   if (existing) return existing;
 
   const promise = new Promise<EmbedScrapeResult>((resolve, reject) => {
-    queue.push({ key, request, resolve, reject });
-    // Outer guard — fires no matter what state the entry is in (still
-    // queued behind occupied slots, dispatched to a slot, or the page
-    // itself stalled before its own timeout armed). The provider's
-    // per-item budget must never depend on WebView internals; a LATE
-    // slot success still lands in the session result cache, so nothing
-    // is lost for later resolves.
-    setTimeout(
+    let settled = false;
+    const outerTimer = setTimeout(
       () => {
+        if (settled) return;
+        settled = true;
         const idx = queue.findIndex((e) => e.key === key);
         if (idx >= 0) {
           queue.splice(idx, 1);
@@ -215,6 +212,24 @@ export const scrapeEmbedServer = (
       },
       scrapeTimeoutFor(request.server) * 1000 + PAGE_LOAD_ALLOWANCE_MS,
     );
+    const wrappedResolve = (result: EmbedScrapeResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(outerTimer);
+      resolve(result);
+    };
+    const wrappedReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(outerTimer);
+      reject(error);
+    };
+    queue.push({
+      key,
+      request,
+      resolve: wrappedResolve,
+      reject: wrappedReject,
+    });
     pump();
   })
     .then((result) => {
@@ -228,6 +243,12 @@ export const scrapeEmbedServer = (
 
   inflight.set(key, promise);
   return promise;
+};
+
+/** Clear cached failure verdicts so an explicit user retry re-tries every
+ *  server (including VidFast) fresh from the wire. */
+export const clearEmbedScrapeFailures = (): void => {
+  failures.clear();
 };
 
 /** Test-only: wipe all session caches + queue state. */

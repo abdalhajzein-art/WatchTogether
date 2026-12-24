@@ -148,6 +148,14 @@ const LIST_CACHE_KEY = 'w2g.embedServers.list.v1';
 const LIST_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const LIST_FETCH_TIMEOUT_MS = 6_000;
 
+/** Retired built-in embed servers — filtered even if a stale AsyncStorage
+ *  cache or remote list still advertises them (VidLink scrapes but never
+ *  plays; CinePlay domain is dead). */
+export const RETIRED_EMBED_SERVER_IDS = new Set(['vidlink', 'cineplay']);
+
+const filterRetiredServers = <T extends { id: string }>(servers: T[]): T[] =>
+  servers.filter((s) => !RETIRED_EMBED_SERVER_IDS.has(s.id.toLowerCase()));
+
 /** Fetch the server list with a HARD timeout — this sits on the engine's
  * critical path (getActiveProviders awaits it), and RN's fetch has no
  * built-in timeout: a stalled raw.githubusercontent connection on a slow
@@ -431,7 +439,9 @@ export const getEmbedServerProviders = (): Promise<TmdbDirectProvider[]> => {
     }
 
     const custom = await loadCustomServers();
-    cachedProviders = [...servers, ...custom].map(makeEmbedProvider);
+    cachedProviders = [...filterRetiredServers(servers), ...custom].map(
+      makeEmbedProvider,
+    );
     return cachedProviders;
   })().finally(() => {
     inflight = null;

@@ -3190,6 +3190,7 @@ export const PlayerCore = ({
         engineQualities={engineQualities}
         engineServers={engineServers}
         activeEngineLinkId={activeEngineLinkId}
+        activeEnginePinHeight={sourcePinHeight > 0 ? sourcePinHeight : null}
         onSelectEngineQuality={
           onSelectEngineQuality ? handleSelectEngineQuality : undefined
         }

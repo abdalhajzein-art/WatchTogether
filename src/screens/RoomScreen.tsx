@@ -56,6 +56,7 @@ import { TMDBService } from '@/src/services/TMDBService';
 import { resolveAllLinks, linkId as engineLinkIdOf } from '@/src/providers/registry';
 import { probeFirstHealthy } from '@/src/providers/linkHealth';
 import { qualityLabel } from '@/src/providers/quality';
+import { buildEngineQualityOptions } from '@/src/utils/unifiedQuality';
 import {
   autoPlayableLinks,
   providerDisplayName,
@@ -360,7 +361,7 @@ export const RoomScreen = ({
 
   /** Play a specific engine link (auto-pick, failover, or drawer pick). */
   const playEngineLink = useCallback(
-    (link: ExtractorLink) => {
+    (link: ExtractorLink, pinHeight?: number) => {
       setActiveLinkId(engineLinkIdOf(link));
       resolvedRef.current = false;
       setNoSource(false);
@@ -368,7 +369,8 @@ export const RoomScreen = ({
         uri: link.url,
         type: link.type === 'hls' ? 'm3u8' : undefined,
         headers: linkHeaders(link),
-      });
+        ...(pinHeight && pinHeight > 0 ? { pinHeight } : {}),
+      } as ReactVideoSource);
     },
     [finish],
   );
@@ -757,38 +759,20 @@ export const RoomScreen = ({
     [activeLinkId, tryNextLink],
   );
 
-  /** Distinct quality options for the room player's drawer. */
-  const engineQualities = useMemo<EngineQualityOption[]>(() => {
-    const seen = new Set<number>();
-    const out: EngineQualityOption[] = [];
-    for (const link of engineLinks) {
-      if (link.quality <= 0) continue;
-      if (seen.has(link.quality)) continue;
-      seen.add(link.quality);
-      out.push({
-        id: engineLinkIdOf(link),
-        label: qualityLabel(link.quality),
-        link,
-      });
-    }
-    const auto = engineLinks.find((l) => l.type === 'hls');
-    if (auto) {
-      out.push({
-        id: engineLinkIdOf(auto),
-        label: tt('src.autoHls'),
-        link: auto,
-      });
-    }
-    for (const link of engineLinks) {
-      if (link.type !== 'youtube') continue;
-      out.push({
-        id: engineLinkIdOf(link),
-        label: link.name || tt('src.youtubeEmbed'),
-        link,
-      });
-    }
-    return out;
-  }, [engineLinks, tt]);
+  /** Distinct quality options for the room player's drawer — shared
+   *  unified builder gives the room exact parity with the solo player
+   *  (including peeked HLS ladder low rungs). */
+  const engineQualities = useMemo<EngineQualityOption[]>(
+    () =>
+      buildEngineQualityOptions({
+        links: engineLinks,
+        linkIdOf: engineLinkIdOf,
+        includeLadderRungs: true,
+        autoLabel: tt('pv.auto'),
+        youtubeLabel: tt('src.youtubeEmbed'),
+      }),
+    [engineLinks, tt],
+  );
 
   /** v2.7.0 — engine results grouped per SERVER for the room player's
    *  drawer chips (same presentation as the solo player). */
@@ -827,14 +811,23 @@ export const RoomScreen = ({
   // over, so the sync never notices the swap).
   const handleSelectEngineQuality = useCallback(
     (option: EngineQualityOption, resumeFromSeconds: number) => {
-      if (option.id === activeLinkId) return;
+      const currentUri =
+        typeof sourceRef.current?.uri === 'string'
+          ? sourceRef.current.uri
+          : null;
+      const currentPin =
+        sourceRef.current && typeof sourceRef.current === 'object'
+          ? ((sourceRef.current as { pinHeight?: number }).pinHeight ?? 0)
+          : 0;
+      const nextPin = option.pinHeight ?? 0;
+      if (currentUri === option.link.url && currentPin === nextPin) return;
       // A fresh pick clears the failover memory — otherwise a link that
       // failed once (and was marked tried) could never be picked again.
       triedLinkIdsRef.current = new Set();
       resumeRef.current = Math.max(0, resumeFromSeconds);
-      playEngineLink(option.link);
+      playEngineLink(option.link, nextPin > 0 ? nextPin : undefined);
     },
-    [activeLinkId, playEngineLink],
+    [playEngineLink],
   );
 
   // The provider engine resolves: all providers in parallel, links land
