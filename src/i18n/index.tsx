@@ -887,8 +887,8 @@ const STRINGS = {
   // offers the next server in one tap (the «لا يتم التحميل للأمام»
   // report — a throttled CDN is the source's truth, not the network's).
   'pc.slowSource': {
-    ar: 'هذا المصدر يستلم ببطء عن سرعة تشغيلك',
-    en: 'This source is trickling slower than your playback',
+    ar: 'الاتصال بهذا المصدر بطيء',
+    en: 'Slow connection to source',
   },
   'pc.slowSourceSwitch': {
     ar: 'تبديل المصدر',

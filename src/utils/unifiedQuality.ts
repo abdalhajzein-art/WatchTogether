@@ -219,8 +219,16 @@ export const buildUnifiedQualityMenu = ({
     });
   }
 
+  const hasVariantLadder = variants.length > 1;
+
   // 2. Merge engine qualities for heights not already covered by the active
   //    stream's live HLS ladder.
+  //    IMPORTANT (v1.0.14): When the live player has ALREADY parsed a real
+  //    multi-rung HLS manifest (`hasVariantLadder`), it is the authoritative
+  //    source of truth for playable heights. Do NOT inject synthetic
+  //    `ladderHeights` / engine rungs that are missing from the live manifest
+  //    (e.g. a ghost `360p` with no bitrate) — tapping them remounts the
+  //    player and restarts playback from 0:00.
   const isEngineOptionActive = (opt: EngineQualityOption): boolean => {
     if (!activeEngineLinkId) return false;
     if (opt.pinHeight && opt.pinHeight > 0) {
@@ -249,6 +257,13 @@ export const buildUnifiedQualityMenu = ({
 
     if (opt.id.endsWith('#auto')) {
       if (!engineAutoOption) engineAutoOption = opt;
+      continue;
+    }
+
+    if (hasVariantLadder) {
+      // Live HLS manifest is authoritative — skip non-YouTube engine rungs
+      // so no ghost/fake heights appear and every row switches cleanly via
+      // selectedVideoTrack with zero remount.
       continue;
     }
 
@@ -281,7 +296,6 @@ export const buildUnifiedQualityMenu = ({
     .sort(([a], [b]) => b - a)
     .map(([, row]) => row);
 
-  const hasVariantLadder = variants.length > 1;
   const hasAnyActiveConcreteRow = qualityRows.some((r) => r.active);
 
   const rows: UnifiedQualityRow[] = [];

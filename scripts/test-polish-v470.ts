@@ -470,7 +470,9 @@ async function main(): Promise<void> {
     const pc = read('src/components/player/PlayerCore.tsx');
     ok(
       'the fill-rate measurement exists (EMA over playableDuration ticks)',
-      pc.includes('fillRateRef') && pc.includes('fill.ema < 1.05'),
+      // v1.0.14 tightened the slow-source EMA threshold 1.05 → 0.85 — the
+      // old 1.05 string is gone by design (see test-field-fixes-v1014).
+      pc.includes('fillRateRef') && pc.includes('fill.ema < 0.85'),
     );
     ok(
       'the chip requires ≥20 samples and a playing, non-live stream',

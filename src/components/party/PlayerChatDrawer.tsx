@@ -51,10 +51,11 @@ export const PlayerChatDrawer = ({
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined;
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      setKeyboardHeight(e.endCoordinates.height);
+      const h = Math.round(e.endCoordinates.height);
+      setKeyboardHeight((prev) => (prev === h ? prev : h));
     });
     const hide = Keyboard.addListener('keyboardDidHide', () => {
-      setKeyboardHeight(0);
+      setKeyboardHeight((prev) => (prev === 0 ? prev : 0));
     });
     return () => {
       show.remove();
@@ -81,8 +82,8 @@ export const PlayerChatDrawer = ({
   const sendDraft = () => {
     const next = draft.trim();
     if (!next) return;
-    onSend(next);
     setDraft('');
+    onSend(next);
   };
 
   if (!visible) return null;
@@ -174,6 +175,8 @@ export const PlayerChatDrawer = ({
                 // Single-line composer (same reason as the room chat):
                 // no growing field pushing the keyboard layout around.
                 returnKeyType="send"
+                submitBehavior="submit"
+                blurOnSubmit={false}
                 onSubmitEditing={() => sendDraft()}
               />
             </Input>

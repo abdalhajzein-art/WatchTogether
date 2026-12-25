@@ -24,6 +24,7 @@ import {
   type ServerMessage,
 } from '@/src/party/protocol';
 import { getPartyHostKey, savePartyHostKey } from '@/src/party/hostKeys';
+import { notifyIncomingPartyChat } from '@/src/services/PartyChatNotifier';
 import {
   clearActiveRoom,
   getActiveRoom,
@@ -296,7 +297,39 @@ export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) 
           setRoom({ ...roomRef.current, subtitles: msg.subtitles });
         }
         if (msg.type === 'chat') {
-          setChat((prev) => [...prev, { from: msg.from, text: msg.text, at: msg.at }]);
+          setChat((prev) => [
+            ...prev,
+            {
+              id: msg.id,
+              from: msg.from,
+              text: msg.text,
+              at: msg.at,
+              ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
+              ...(msg.reactions ? { reactions: msg.reactions } : {}),
+            },
+          ]);
+          // Silent floating heads-up popup when a message arrives from
+          // someone else while the app is in PiP or backgrounded.
+          if (
+            msg.from !== displayNameRef.current &&
+            AppState.currentState !== 'active'
+          ) {
+            void notifyIncomingPartyChat({
+              id: msg.id,
+              sender: msg.from,
+              text: msg.text,
+              replyToSender: msg.replyTo?.from,
+            });
+          }
+        }
+        if (msg.type === 'chatReaction') {
+          setChat((prev) =>
+            prev.map((line) =>
+              line.id === msg.messageId
+                ? { ...line, reactions: msg.reactions }
+                : line,
+            ),
+          );
         }
         if (msg.type === 'role') {
           setHostNotice(

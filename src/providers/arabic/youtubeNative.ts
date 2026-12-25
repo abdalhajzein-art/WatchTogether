@@ -222,7 +222,10 @@ const tryPiped = async (
   timeoutMs: number,
 ): Promise<NativeYoutubeStream | null> => {
   const res = await httpGet(`${base}/streams/${encodeURIComponent(videoId)}`, {
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'Accept-Language': 'ar,en;q=0.7',
+    },
     timeoutMs,
   }).catch(() => null);
   if (!res?.ok) return null;
@@ -242,7 +245,13 @@ const tryInvidious = async (
 ): Promise<NativeYoutubeStream | null> => {
   const res = await httpGet(
     `${base}/api/v1/videos/${encodeURIComponent(videoId)}?local=true`,
-    { headers: { Accept: 'application/json' }, timeoutMs },
+    {
+      headers: {
+        Accept: 'application/json',
+        'Accept-Language': 'ar,en;q=0.7',
+      },
+      timeoutMs,
+    },
   ).catch(() => null);
   if (!res?.ok) return null;
   try {
@@ -739,7 +748,16 @@ const resolveViaNewPipe = async (
   }
 };
 
-export const clearYoutubeNativeCache = (): void => cache.clear();
+export const clearYoutubeNativeCache = (videoId?: string): void => {
+  // v1.0.15 — with a videoId, drop only that video's negative/positive
+  // entries (the PlayerCore cold-start retry wants a fresh resolve of the
+  // SAME clip without flushing every other video's healthy cache).
+  if (videoId) {
+    cache.delete(videoId);
+    return;
+  }
+  cache.clear();
+};
 
 /**
  * Drop a URL that ExoPlayer just rejected and return the next candidate

@@ -241,6 +241,22 @@ export const RoomScreen = ({
   const [membersOpen, setMembersOpen] = useState(false);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const [replyingTo, setReplyingTo] = useState<{
+    id?: string;
+    from: string;
+    text: string;
+  } | null>(null);
+  const [activeActionMsg, setActiveActionMsg] = useState<{
+    id?: string;
+    from: string;
+    text: string;
+  } | null>(null);
+  const typingActiveRef = useRef(false);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const QUICK_REACTIONS = useMemo(
+    () => ['❤️', '😂', '😮', '👍', '😢', '🔥'],
+    [],
+  );
   const [fullscreen, setFullscreen] = useState(false);
 
   // Position to hand to the next PlayerCore mount (link failover or
@@ -1006,6 +1022,14 @@ export const RoomScreen = ({
   // Hooks must run in the SAME order on EVERY render; the chat row is
   // declared here, above every conditional return, keeping the count
   // stable across all branches (it has no deps, so nothing else moves).
+  const toggleMessageReaction = useCallback(
+    (messageId: string | undefined, emoji: string) => {
+      if (!messageId) return;
+      sendParty({ type: 'messageReaction', messageId, emoji });
+    },
+    [sendParty],
+  );
+
   const renderChatLine = useCallback(
     ({ item: line }: { item: (typeof chat)[number] }) => {
       const mine = line.from === displayName;
@@ -1015,39 +1039,169 @@ export const RoomScreen = ({
             minute: '2-digit',
           })
         : null;
+      const reactionEntries = Object.entries(line.reactions ?? {});
+      const groupedReactions = reactionEntries.reduce<
+        Record<string, { count: number; mine: boolean }>
+      >((acc, [uid, emoji]) => {
+        if (!emoji) return acc;
+        if (!acc[emoji]) acc[emoji] = { count: 0, mine: false };
+        acc[emoji].count += 1;
+        if (uid === memberId) acc[emoji].mine = true;
+        return acc;
+      }, {});
+      const reactionList = Object.entries(groupedReactions);
+      const isSelected =
+        activeActionMsg != null &&
+        ((line.id && activeActionMsg.id === line.id) ||
+          (!line.id &&
+            activeActionMsg.from === line.from &&
+            activeActionMsg.text === line.text));
       return (
-        <VStack
-          className={`mb-2 max-w-[86%] rounded-2xl border px-3 py-2 ${
-            mine
-              ? 'self-end border-primary/30 bg-primary/15'
-              : 'self-start border-border bg-background/60'
-          }`}
-        >
-          <HStack space="xs" className="items-center">
-            <Text
-              size="xs"
-              bold
-              className={mine ? 'text-primary' : 'text-muted-foreground'}
+        <VStack className={`mb-2 max-w-[86%] ${mine ? 'self-end' : 'self-start'}`}>
+          {isSelected && (
+            <HStack
+              space="xs"
+              className={`mb-1 items-center rounded-full border border-border bg-card px-2 py-1 ${
+                mine ? 'self-end' : 'self-start'
+              }`}
             >
-              {line.from}
-            </Text>
-            {time ? (
-              <Text size="2xs" className="text-muted-foreground">
-                {time}
-              </Text>
-            ) : null}
-          </HStack>
-          <Text
-            size="md"
-            className={mine ? 'text-primary-foreground' : 'text-foreground'}
-            style={styles.chatText}
+              {QUICK_REACTIONS.map((emoji) => (
+                <Pressable
+                  key={emoji}
+                  onPress={() => {
+                    toggleMessageReaction(line.id, emoji);
+                    setActiveActionMsg(null);
+                  }}
+                  style={{ paddingHorizontal: 5, paddingVertical: 2 }}
+                >
+                  <Text size="md">{emoji}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                onPress={() => {
+                  setReplyingTo({
+                    id: line.id,
+                    from: line.from,
+                    text: line.text,
+                  });
+                  setActiveActionMsg(null);
+                }}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  backgroundColor: 'rgba(255,255,255,0.12)',
+                }}
+              >
+                <Text size="xs" bold className="text-foreground">
+                  رد
+                </Text>
+              </Pressable>
+            </HStack>
+          )}
+          <Pressable
+            onLongPress={() =>
+              setActiveActionMsg(
+                isSelected
+                  ? null
+                  : { id: line.id, from: line.from, text: line.text },
+              )
+            }
+            delayLongPress={220}
+            onPress={() => {
+              if (isSelected) setActiveActionMsg(null);
+            }}
           >
-            {line.text}
-          </Text>
+            <VStack
+              className={`rounded-2xl border px-3 py-2 ${
+                mine
+                  ? 'border-primary/30 bg-primary/15'
+                  : 'border-border bg-background/60'
+              }`}
+            >
+              <HStack space="xs" className="items-center">
+                <Text
+                  size="xs"
+                  bold
+                  className={mine ? 'text-primary' : 'text-muted-foreground'}
+                >
+                  {line.from}
+                </Text>
+                {time ? (
+                  <Text size="2xs" className="text-muted-foreground">
+                    {time}
+                  </Text>
+                ) : null}
+              </HStack>
+              {line.replyTo ? (
+                <Box className="my-1 rounded-lg border-r-2 border-primary/70 bg-background/50 px-2 py-1">
+                  <Text size="2xs" bold className="text-primary">
+                    {line.replyTo.from}
+                  </Text>
+                  <Text
+                    size="xs"
+                    numberOfLines={1}
+                    className="text-muted-foreground"
+                    style={styles.chatText}
+                  >
+                    {line.replyTo.text}
+                  </Text>
+                </Box>
+              ) : null}
+              <Text
+                size="md"
+                className={mine ? 'text-primary-foreground' : 'text-foreground'}
+                style={styles.chatText}
+              >
+                {line.text}
+              </Text>
+            </VStack>
+          </Pressable>
+          {reactionList.length > 0 && (
+            <HStack
+              space="xs"
+              className={`mt-1 flex-wrap ${mine ? 'self-end' : 'self-start'}`}
+            >
+              {reactionList.map(([emoji, info]) => (
+                <Pressable
+                  key={emoji}
+                  onPress={() => toggleMessageReaction(line.id, emoji)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: info.mine
+                      ? 'rgba(229,9,20,0.75)'
+                      : 'rgba(255,255,255,0.18)',
+                    backgroundColor: info.mine
+                      ? 'rgba(229,9,20,0.22)'
+                      : 'rgba(24,24,27,0.8)',
+                  }}
+                >
+                  <Text size="xs">{emoji}</Text>
+                  {info.count > 1 && (
+                    <Text size="2xs" className="text-foreground">
+                      {info.count}
+                    </Text>
+                  )}
+                </Pressable>
+              ))}
+            </HStack>
+          )}
         </VStack>
       );
     },
-    [displayName],
+    [
+      displayName,
+      memberId,
+      activeActionMsg,
+      QUICK_REACTIONS,
+      toggleMessageReaction,
+    ],
   );
 
   // KEYBOARD-AWARE CHAT ZONE (Android 15 edge-to-edge). Under edge-to-edge
@@ -1058,10 +1212,11 @@ export const RoomScreen = ({
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
-      setKeyboardHeight(e.endCoordinates.height);
+      const h = Math.round(e.endCoordinates.height);
+      setKeyboardHeight((prev) => (prev === h ? prev : h));
     });
     const hide = Keyboard.addListener('keyboardDidHide', () => {
-      setKeyboardHeight(0);
+      setKeyboardHeight((prev) => (prev === 0 ? prev : 0));
     });
     return () => {
       show.remove();
@@ -1121,12 +1276,74 @@ export const RoomScreen = ({
     outputRange: [0, -headerLift],
   });
 
+  const typingMembers = useMemo(
+    () =>
+      (room?.members ?? []).filter(
+        (m) => m.id !== memberId && m.typing === true,
+      ),
+    [room?.members, memberId],
+  );
+
+  const handleDraftChange = useCallback(
+    (text: string) => {
+      setDraft(text);
+      const hasText = text.trim().length > 0;
+      if (hasText && !typingActiveRef.current) {
+        typingActiveRef.current = true;
+        sendParty({ type: 'typing', typing: true });
+      }
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      if (hasText) {
+        typingTimerRef.current = setTimeout(() => {
+          typingTimerRef.current = null;
+          if (typingActiveRef.current) {
+            typingActiveRef.current = false;
+            sendParty({ type: 'typing', typing: false });
+          }
+        }, 2500);
+      } else if (typingActiveRef.current) {
+        typingActiveRef.current = false;
+        sendParty({ type: 'typing', typing: false });
+      }
+    },
+    [sendParty],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      if (typingActiveRef.current) {
+        typingActiveRef.current = false;
+        sendParty({ type: 'typing', typing: false });
+      }
+    };
+  }, [sendParty]);
+
   const sendDraft = useCallback(() => {
     const next = draft.trim();
     if (!next) return;
-    sendParty({ type: 'chat', text: next });
+    const reply = replyingTo ?? undefined;
+    // Clear immediately before dispatch so rapid typing/sending never lags
+    // or leaves stale characters inside the composer.
     setDraft('');
-  }, [draft, sendParty]);
+    setReplyingTo(null);
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (typingActiveRef.current) {
+      typingActiveRef.current = false;
+      sendParty({ type: 'typing', typing: false });
+    }
+    sendParty({
+      type: 'chat',
+      text: next,
+      ...(reply ? { replyTo: reply } : {}),
+    });
+  }, [draft, replyingTo, sendParty]);
 
   const sendReaction = useCallback(
     (emoji: string) => {
@@ -1971,10 +2188,15 @@ export const RoomScreen = ({
             <FlatList
               inverted
               data={chatData}
-              keyExtractor={(line) =>
-                `${line.at ?? 0}-${line.from}-${line.text}`
+              keyExtractor={(line, index) =>
+                `${line.at ?? 0}-${line.from}-${index}`
               }
               renderItem={renderChatLine}
+              maxToRenderPerBatch={12}
+              windowSize={9}
+              initialNumToRender={15}
+              removeClippedSubviews={false}
+              keyboardDismissMode="none"
               // First tap with the keyboard open goes THROUGH to the
               // element instead of only dismissing the keyboard — without
               // this every button under an open keyboard needs TWO
@@ -1985,6 +2207,32 @@ export const RoomScreen = ({
                 paddingVertical: 10,
               }}
             />
+          )}
+          {typingMembers.length > 0 && (
+            <Box className="px-4 pb-1 pt-1">
+              <Text size="xs" className="text-muted-foreground">
+                {typingMembers.map((m) => m.displayName).join('، ')} يكتب الآن...
+              </Text>
+            </Box>
+          )}
+          {replyingTo && (
+            <HStack className="mx-3 mt-1 items-center justify-between rounded-xl border-r-2 border-primary bg-card/90 px-3 py-1.5">
+              <VStack className="min-w-0 flex-1 pr-2">
+                <Text size="2xs" bold className="text-primary">
+                  الرد على {replyingTo.from}
+                </Text>
+                <Text
+                  size="xs"
+                  numberOfLines={1}
+                  className="text-muted-foreground"
+                >
+                  {replyingTo.text}
+                </Text>
+              </VStack>
+              <Pressable onPress={() => setReplyingTo(null)} style={{ padding: 4 }}>
+                <Icon as={X} size="xs" className="text-muted-foreground" />
+              </Pressable>
+            </HStack>
           )}
           <HStack
             space="sm"
@@ -2007,7 +2255,7 @@ export const RoomScreen = ({
               <Input className="rounded-2xl border border-border bg-background/60">
                 <InputField
                   value={draft}
-                  onChangeText={setDraft}
+                  onChangeText={handleDraftChange}
                   placeholder={tt('room.chatPlaceholder')}
                   placeholderTextColor="#8c8c8c"
                   maxLength={200}
@@ -2016,6 +2264,8 @@ export const RoomScreen = ({
                   // composer row jump while the keyboard was up (the reported
                   // "keyboard and message box misalign" confusion). Enter sends.
                   returnKeyType="send"
+                  submitBehavior="submit"
+                  blurOnSubmit={false}
                   onSubmitEditing={() => sendDraft()}
                 />
               </Input>

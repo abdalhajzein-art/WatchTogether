@@ -180,10 +180,19 @@ export const isLobbyContent = (content?: PartyContent | null): boolean =>
     !content.youtube?.videoId &&
     !content.channel?.channelId);
 
+export interface PartyChatReply {
+  id?: string;
+  from: string;
+  text: string;
+}
+
 export interface PartyChatLine {
+  id?: string;
   from: string;
   text: string;
   at?: number;
+  replyTo?: PartyChatReply;
+  reactions?: Record<string, string>;
 }
 
 export interface PartyClock {
@@ -198,6 +207,8 @@ export interface PartyMember {
   kind: PartyClientKind;
   role: PartyRole;
   buffering: boolean;
+  /** Whether this member is currently typing in the room chat. */
+  typing?: boolean;
   /** Whether the host let this member control playback. Host is always true. */
   canControl: boolean;
 }
@@ -274,7 +285,9 @@ export type ClientMessage =
     }
   | { type: 'subtitles'; subtitles: PartySubtitles | null }
   | { type: 'control'; action: 'play' | 'pause' | 'seek'; positionSeconds?: number }
-  | { type: 'chat'; text: string }
+  | { type: 'chat'; text: string; replyTo?: PartyChatReply }
+  | { type: 'typing'; typing: boolean }
+  | { type: 'messageReaction'; messageId: string; emoji: string }
   | { type: 'reaction'; emoji: string }
   | {
       /** Host only: let a member control playback (or take it away). */
@@ -301,7 +314,16 @@ export type ServerMessage =
   | { type: 'source'; source: PartySource | null }
   | { type: 'subtitles'; subtitles: PartySubtitles | null }
   | { type: 'control'; action: 'play' | 'pause' | 'seek'; positionSeconds?: number }
-  | { type: 'chat'; from: string; text: string; at: number }
+  | {
+      type: 'chat';
+      id?: string;
+      from: string;
+      text: string;
+      at: number;
+      replyTo?: PartyChatReply;
+      reactions?: Record<string, string>;
+    }
+  | { type: 'chatReaction'; messageId: string; reactions: Record<string, string> }
   | { type: 'reaction'; from: string; emoji: string; at: number }
   /** My membership role changed (e.g. the host handed the room to me). */
   | { type: 'role'; role: PartyRole }

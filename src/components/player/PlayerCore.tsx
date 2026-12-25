@@ -455,6 +455,8 @@ export const PlayerCore = ({
     onBrightnessChange: handleBrightnessChange,
     videoVolume,
   } = useDevicePlaybackLevels();
+  const videoVolumeRef = useRef(videoVolume);
+  videoVolumeRef.current = videoVolume;
   const { aspect, setAspect } = useVideoAspect();
 
   // HLS-variant state. `masterUri` is the ROOM/ENGINE identity: for
@@ -570,9 +572,55 @@ export const PlayerCore = ({
   const [selectedAudioIndex, setSelectedAudioIndex] = useState<number | null>(
     null,
   );
-  const onAudioTracks = useCallback((data: OnAudioTracksData) => {
-    setAudioTracks(data.audioTracks ?? []);
+  // Tracks whether the user manually picked an audio track for the current
+  // stream so auto-Arabic preference never overrides a user choice.
+  const userPickedAudioRef = useRef(false);
+  const audioFocusRecoveryTickRef = useRef(0);
+  const [audioRecoveryTick, setAudioRecoveryTick] = useState(0);
+  const handleSelectAudio = useCallback((index: number | null) => {
+    userPickedAudioRef.current = true;
+    setSelectedAudioIndex(index);
   }, []);
+  const onAudioTracks = useCallback(
+    (data: OnAudioTracksData) => {
+      const tracks = data.audioTracks ?? [];
+      setAudioTracks(tracks);
+      if (tracks.length <= 1 || userPickedAudioRef.current) return;
+      // Prefer the original Arabic track automatically when the title is
+      // Arabic (prevents YouTube auto-dubbing Arabic series into English).
+      const hasArabicTitle = /[\u0600-\u06FF]/.test(title ?? '');
+      if (!hasArabicTitle) return;
+      const arTrack =
+        tracks.find((tr) => {
+          const lang = (tr.language ?? '').toLowerCase();
+          const label = (tr.title ?? '').toLowerCase();
+          const isAr =
+            lang === 'ar' ||
+            lang.startsWith('ar-') ||
+            lang.startsWith('ar_') ||
+            label.includes('arabic') ||
+            label.includes('العربية') ||
+            label.includes('عربي');
+          const isDub = label.includes('dub') || label.includes('مدبلج');
+          return isAr && !isDub;
+        }) ??
+        tracks.find((tr) => {
+          const lang = (tr.language ?? '').toLowerCase();
+          const label = (tr.title ?? '').toLowerCase();
+          return (
+            lang === 'ar' ||
+            lang.startsWith('ar-') ||
+            label.includes('arabic') ||
+            label.includes('العربية') ||
+            label.includes('عربي')
+          );
+        });
+      if (arTrack && typeof arTrack.index === 'number') {
+        setSelectedAudioIndex(arTrack.index);
+      }
+    },
+    [title],
+  );
 
   const extraSubtitleTracks = useMemo<WyzieSubtitle[]>(
     () =>
@@ -1020,8 +1068,24 @@ export const PlayerCore = ({
     setNativeYoutubeIndex(0);
     // v4.7.0 — a new videoId re-arms the one-shot fresh re-resolve.
     youtubeReResolvedRef.current = false;
-    void resolveYoutubeNativeStreamsWithMint(youtubeVideoId, 8_000)
-      .catch(() => [] as NativeYoutubeStream[])
+    userPickedAudioRef.current = false;
+    setSelectedAudioIndex(null);
+    const attemptResolve = async (): Promise<NativeYoutubeStream[]> => {
+      const first = await resolveYoutubeNativeStreamsWithMint(
+        youtubeVideoId,
+        12_000,
+      ).catch(() => [] as NativeYoutubeStream[]);
+      if (first.length > 0 || cancelled) return first;
+      // v1.0.14 — One automatic fresh retry (clears cold-start negative
+      // cache) before declaring failure; prevents the guest "تعذر" glitch
+      // when opening a clip the host just selected.
+      clearYoutubeNativeCache(youtubeVideoId);
+      return resolveYoutubeNativeStreamsWithMint(
+        youtubeVideoId,
+        10_000,
+      ).catch(() => [] as NativeYoutubeStream[]);
+    };
+    void attemptResolve()
       .then((streams) => {
         if (cancelled) return;
         if (!streams.length) {
@@ -2183,12 +2247,30 @@ export const PlayerCore = ({
       focusPauseConfirmRef.current = null;
     }
   }, []);
+  const focusLostRef = useRef(false);
+  const triggerAudioRecovery = useCallback(() => {
+    audioFocusRecoveryTickRef.current += 1;
+    setAudioRecoveryTick(audioFocusRecoveryTickRef.current);
+    // Re-bind the active audio track cleanly without reloading the video
+    // surface so ExoPlayer restores audio output after a voice call
+    // (e.g. Messenger / WhatsApp) releases audio focus.
+    try {
+      videoRef.current?.setVolume(videoVolumeRef.current);
+    } catch {
+      // Safe best-effort native nudge.
+    }
+  }, []);
   const onAudioFocusChanged = useCallback(
     (e: OnAudioFocusChangedData) => {
       if (e.hasAudioFocus) {
         clearFocusConfirm();
+        if (focusLostRef.current) {
+          focusLostRef.current = false;
+          triggerAudioRecovery();
+        }
         return;
       }
+      focusLostRef.current = true;
       // Only OUR OWN "playing" player can be stolen out from under
       // us — a user-paused player and a PiP session (its own mirror)
       // are left to their own paths.
@@ -2355,10 +2437,16 @@ export const PlayerCore = ({
   // forever.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') pipDismissedPauseRef.current = false;
+      if (state === 'active') {
+        pipDismissedPauseRef.current = false;
+        if (focusLostRef.current) {
+          focusLostRef.current = false;
+          triggerAudioRecovery();
+        }
+      }
     });
     return () => sub.remove();
-  }, []);
+  }, [triggerAudioRecovery]);
 
   // Persist continue-watching progress. Reads ONLY from refs.
   const saveProgress = useCallback(() => {
@@ -2473,12 +2561,22 @@ export const PlayerCore = ({
         const rate = playable - fill.prev;
         fill.ema = fill.samples === 0 ? rate : fill.ema * 0.8 + rate * 0.2;
         fill.samples += 1;
+        const cushionSec = Math.max(0, playable - currentTimeRef.current);
         if (fill.samples >= 20) {
-          if (fill.ema < 1.05 && !slowSourceRef.current) {
+          // Only warn when the buffer cushion is ACTUALLY running low AND
+          // fill rate is noticeably slower than real-time playback.
+          if (
+            fill.ema < 0.85 &&
+            cushionSec < 15 &&
+            !slowSourceRef.current
+          ) {
             if (Date.now() - slowSourceDismissedAtRef.current > 60_000) {
               applySlowSource(true);
             }
-          } else if (fill.ema > 1.15 && slowSourceRef.current) {
+          } else if (
+            (fill.ema > 1.0 || cushionSec > 25) &&
+            slowSourceRef.current
+          ) {
             applySlowSource(false);
           }
         }
@@ -2976,7 +3074,9 @@ export const PlayerCore = ({
           selectedAudioTrack={
             selectedAudioIndex != null
               ? { type: SelectedTrackType.INDEX, value: selectedAudioIndex }
-              : undefined
+              : audioRecoveryTick > 0
+                ? { type: SelectedTrackType.SYSTEM }
+                : undefined
           }
           selectedVideoTrack={selectedVideoTrack}
           maxBitRate={maxBitRate}
@@ -3033,14 +3133,16 @@ export const PlayerCore = ({
               position: 'absolute',
               top: compact ? 8 : 14,
               alignSelf: 'center',
-              maxWidth: '88%',
+              maxWidth: '86%',
               borderRadius: 999,
-              backgroundColor: 'rgba(229, 9, 20, 0.88)',
+              backgroundColor: 'rgba(24, 24, 27, 0.86)',
+              borderWidth: 1,
+              borderColor: 'rgba(245, 158, 11, 0.55)',
               paddingHorizontal: 12,
-              paddingVertical: 6,
+              paddingVertical: 5,
             }}
           >
-            <Text size="xs" bold className="text-center text-white">
+            <Text size="xs" className="text-center text-amber-200">
               {t('pc.slowSource')}
               {slowSourceAlt && onSelectEngineQuality
                 ? ` · ${t('pc.slowSourceSwitch')}`
@@ -3203,7 +3305,7 @@ export const PlayerCore = ({
             `Track ${(t.index ?? i) + 1}`,
         }))}
         selectedAudioIndex={selectedAudioIndex}
-        onSelectAudio={setSelectedAudioIndex}
+        onSelectAudio={handleSelectAudio}
         variants={effectiveVariants}
         liveSourceQuality={isLiveIdentity && effectiveVariants.length <= 1}
         selectedVariantUri={selectedVariantUri}

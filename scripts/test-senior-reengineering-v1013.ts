@@ -162,16 +162,19 @@ console.log('\n--- 2. Screenshot 1000558353 (VidFast HLS + engine merge) ---');
     autoLabel: 'Auto',
     adaptiveLabel: 'Adaptive',
   });
+  // v1.0.14 semantics: the live HLS manifest (2160/1080/720/480) is the
+  // authoritative ladder — the engine's ghost 360p rung (no bitrate, would
+  // remount+restart from 0:00) is intentionally NOT injected anymore.
   expect(
     '2A. Merged menu eliminates 2160p/4K, 1080p, 720p, 480p & Auto duplicates',
     menu.rows.map((r: { label: string }) => r.label),
-    ['Auto', '4K', '1080p', '720p', '480p', '360p'],
+    ['Auto', '4K', '1080p', '720p', '480p'],
   );
   const fourK = menu.rows.find((r: { label: string }) => r.label === '4K');
   expect('2B. 4K uses active HLS variant (zero-remount switch)', fourK?.kind, 'variant');
   expect('2C. 4K keeps bitrate hint', fourK?.hint, '16.2 Mbps');
   const low360 = menu.rows.find((r: { label: string }) => r.label === '360p');
-  expect('2D. 360p preserved from engine fallback with pinHeight', low360?.option?.pinHeight, 360);
+  expect('2D. ghost 360p engine rung suppressed under live manifest (v1.0.14)', low360, undefined);
   expect('2E. Exactly ONE Auto row', menu.rows.filter((r: { kind: string }) => r.kind === 'auto').length, 1);
 }
 

@@ -9,6 +9,7 @@ import {
   roomPasswordError,
   type ClientMessage,
   type PartyClientKind,
+  type PartyChatReply,
   type PartyClock,
   type PartyContent,
   type PartyMember,
@@ -88,6 +89,7 @@ interface MemberEntry {
   /** Host-granted playback control (host is implicitly true). */
   canControl?: boolean;
   buffering?: boolean;
+  typing?: boolean;
   joinedAt?: number;
   lastSeen?: number;
 }
@@ -98,6 +100,8 @@ interface ChatEntry {
   text?: string;
   emoji?: string;
   at: number;
+  replyTo?: PartyChatReply;
+  reactions?: Record<string, string>;
 }
 
 interface ControlEntry {
@@ -196,6 +200,7 @@ export class FirebasePartyClient {
   private isHost = false;
   private lastSnapshot: RoomSnapshot | null = null;
   private lastChatAt = 0;
+  private lastReactionsJson = new Map<string, string>();
   private lastControlAt = 0;
   private lastClockWrite: PartyClock | null = null;
   /** v4.7.2 — device time of the last 'episode'/'content' clock park.
@@ -462,6 +467,7 @@ export class FirebasePartyClient {
             ? ('host' as const)
             : ('guest' as const),
         buffering: !!entry.m.buffering,
+        typing: !!entry.m.typing,
         canControl:
           entry.id === hostId ||
           entry.m.role === 'host' ||
@@ -983,10 +989,33 @@ export class FirebasePartyClient {
           // Snapshotted so the line stays attributed even after the
           // sender leaves (members lookup would miss them).
           name: this.displayName,
-          ...(msg.type === 'chat' ? { text: msg.text } : { emoji: msg.emoji }),
+          ...(msg.type === 'chat'
+            ? {
+                text: msg.text,
+                ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
+              }
+            : { emoji: msg.emoji }),
           at: { '.sv': 'timestamp' },
         });
         await this.trimChat();
+        return;
+      }
+      case 'typing': {
+        await this.rtdb('PATCH', this.roomPath(`members/${me}`), {
+          typing: !!msg.typing,
+          lastSeen: { '.sv': 'timestamp' },
+        });
+        return;
+      }
+      case 'messageReaction': {
+        if (!msg.messageId) return;
+        const path = this.roomPath(`chat/${msg.messageId}/reactions/${me}`);
+        const current = await this.rtdb<string | null>('GET', path).catch(() => null);
+        if (current === msg.emoji) {
+          await this.rtdb('DELETE', path);
+        } else {
+          await this.rtdb('PUT', path, msg.emoji);
+        }
         return;
       }
       case 'leave': {
@@ -1442,7 +1471,7 @@ export class FirebasePartyClient {
     const entries = Object.entries(chat)
       .filter(([, entry]) => (entry.at ?? 0) > this.lastChatAt)
       .sort((a, b) => (a[1].at ?? 0) - (b[1].at ?? 0));
-    for (const [, entry] of entries) {
+    for (const [key, entry] of entries) {
       // Prefer the name snapshotted at send time; fall back to the live
       // member list, then the raw member id (very old entries).
       const who =
@@ -1450,11 +1479,16 @@ export class FirebasePartyClient {
         snap.members?.[entry.from]?.displayName ??
         entry.from;
       if (entry.text != null) {
+        const reactions = entry.reactions ?? {};
+        this.lastReactionsJson.set(key, JSON.stringify(reactions));
         this.emit({
           type: 'chat',
+          id: key,
           from: who,
           text: entry.text,
           at: entry.at ?? 0,
+          ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+          ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
         });
       } else if (entry.emoji != null) {
         this.emit({
@@ -1463,6 +1497,24 @@ export class FirebasePartyClient {
           emoji: entry.emoji,
           at: entry.at ?? 0,
         });
+      }
+    }
+    // Emit reaction diffs on existing chat messages.
+    for (const [key, entry] of Object.entries(chat)) {
+      if (entry.text == null) continue;
+      if ((entry.at ?? 0) > this.lastChatAt) continue;
+      const reactions = entry.reactions ?? {};
+      const serialized = JSON.stringify(reactions);
+      const prev = this.lastReactionsJson.get(key);
+      if (prev !== serialized) {
+        this.lastReactionsJson.set(key, serialized);
+        if (prev !== undefined || Object.keys(reactions).length > 0) {
+          this.emit({
+            type: 'chatReaction',
+            messageId: key,
+            reactions,
+          });
+        }
       }
     }
     const newMax = this.maxChatAt(snap);
