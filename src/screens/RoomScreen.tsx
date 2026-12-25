@@ -7,6 +7,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +21,7 @@ import {
   Crown,
   Lock,
   LogOut,
+  Reply,
   Send,
   Share2,
   Smile,
@@ -47,11 +49,111 @@ type InputFieldRef = React.ComponentRef<typeof InputField> & {
   focus?: () => void;
 };
 
+const SWIPE_REPLY_THRESHOLD = 42;
+const SWIPE_REPLY_MAX = 64;
+
+const SwipeableChatRow = memo(function SwipeableChatRow({
+  mine,
+  onSwipeReply,
+  children,
+}: {
+  mine: boolean;
+  onSwipeReply: () => void;
+  children: React.ReactNode;
+}) {
+  const translateX = useRef(new Animated.Value(0)).current;
+  const triggeredRef = useRef(false);
+  const onSwipeReplyRef = useRef(onSwipeReply);
+  onSwipeReplyRef.current = onSwipeReply;
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) => {
+          const absDx = Math.abs(g.dx);
+          const absDy = Math.abs(g.dy);
+          // Capture clearly horizontal swipes without stealing vertical FlatList scroll.
+          if (absDx < 10 || absDx <= absDy * 1.4) return false;
+          // Allow sliding inward (right on others' messages, left on own messages) or right for RTL comfort.
+          return mine ? g.dx < -10 || g.dx > 10 : g.dx > 10 || g.dx < -10;
+        },
+        onPanResponderGrant: () => {
+          triggeredRef.current = false;
+        },
+        onPanResponderMove: (_, g) => {
+          const clamped = Math.max(-SWIPE_REPLY_MAX, Math.min(SWIPE_REPLY_MAX, g.dx * 0.72));
+          translateX.setValue(clamped);
+          if (Math.abs(g.dx) >= SWIPE_REPLY_THRESHOLD && !triggeredRef.current) {
+            triggeredRef.current = true;
+          }
+        },
+        onPanResponderRelease: (_, g) => {
+          const shouldReply = triggeredRef.current || Math.abs(g.dx) >= SWIPE_REPLY_THRESHOLD;
+          Animated.spring(translateX, {
+            toValue: 0,
+            useNativeDriver: true,
+            speed: 24,
+            bounciness: 6,
+          }).start();
+          if (shouldReply) {
+            onSwipeReplyRef.current();
+          }
+        },
+        onPanResponderTerminate: () => {
+          Animated.spring(translateX, {
+            toValue: 0,
+            useNativeDriver: true,
+            speed: 24,
+            bounciness: 6,
+          }).start();
+        },
+      }),
+    [mine, translateX],
+  );
+
+  const iconOpacity = translateX.interpolate({
+    inputRange: [-SWIPE_REPLY_THRESHOLD, -10, 0, 10, SWIPE_REPLY_THRESHOLD],
+    outputRange: [1, 0.25, 0, 0.25, 1],
+    extrapolate: 'clamp',
+  });
+  const iconScale = translateX.interpolate({
+    inputRange: [-SWIPE_REPLY_THRESHOLD, 0, SWIPE_REPLY_THRESHOLD],
+    outputRange: [1, 0.6, 1],
+    extrapolate: 'clamp',
+  });
+
+  return (
+    <Box className="relative justify-center" {...panResponder.panHandlers}>
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          ...(mine ? { right: 6 } : { left: 6 }),
+          opacity: iconOpacity,
+          transform: [{ scale: iconScale }],
+          width: 28,
+          height: 28,
+          borderRadius: 14,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255,255,255,0.14)',
+        }}
+      >
+        <Icon as={Reply} size="xs" className="text-foreground" />
+      </Animated.View>
+      <Animated.View style={{ transform: [{ translateX }] }}>
+        {children}
+      </Animated.View>
+    </Box>
+  );
+});
+
 import { Spinner } from '@/components/ui/spinner';
 import { Focusable } from '@/src/components/Focusable';
 import { PlayerCore, type EngineQualityOption, type EngineServerGroup } from '@/src/components/player/PlayerCore';
 import { RoomContentPicker } from '@/src/components/party/RoomContentPicker';
 import { usePartyChat, useWatchParty } from '@/src/hooks/useWatchParty';
+import { isGlobalPipActive } from '@/src/services/PartyChatNotifier';
 import { TMDBService } from '@/src/services/TMDBService';
 import { resolveAllLinks, linkId as engineLinkIdOf } from '@/src/providers/registry';
 import { probeFirstHealthy } from '@/src/providers/linkHealth';
@@ -241,6 +343,7 @@ export const RoomScreen = ({
   const [membersOpen, setMembersOpen] = useState(false);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const composerInputRef = useRef<InputFieldRef | null>(null);
   const [replyingTo, setReplyingTo] = useState<{
     id?: string;
     from: string;
@@ -1085,6 +1188,7 @@ export const RoomScreen = ({
                     text: line.text,
                   });
                   setActiveActionMsg(null);
+                  composerInputRef.current?.focus?.();
                 }}
                 style={{
                   paddingHorizontal: 8,
@@ -1099,6 +1203,18 @@ export const RoomScreen = ({
               </Pressable>
             </HStack>
           )}
+          <SwipeableChatRow
+            mine={mine}
+            onSwipeReply={() => {
+              setReplyingTo({
+                id: line.id,
+                from: line.from,
+                text: line.text,
+              });
+              setActiveActionMsg(null);
+              composerInputRef.current?.focus?.();
+            }}
+          >
           <Pressable
             onLongPress={() =>
               setActiveActionMsg(
@@ -1157,6 +1273,7 @@ export const RoomScreen = ({
               </Text>
             </VStack>
           </Pressable>
+          </SwipeableChatRow>
           {reactionList.length > 0 && (
             <HStack
               space="xs"
@@ -1838,10 +1955,10 @@ export const RoomScreen = ({
           onLayout={(e) => {
             // Measure the NATURAL block height only (portrait, keyboard
             // closed — the inner height is pinned otherwise anyway).
-            if (!fullscreen) {
+            if (!fullscreen && !isGlobalPipActive()) {
               const h = e.nativeEvent.layout.height;
               setUpperBlockHeight((prev) =>
-                prev === h || h <= 0 ? prev : h,
+                prev === h || h < 120 ? prev : h,
               );
             }
           }}
@@ -1856,9 +1973,10 @@ export const RoomScreen = ({
             // Natural header-strip height — the exact distance the whole
             // block lifts while the chat keyboard is open (see
             // `headerHeight` above).
+            if (isGlobalPipActive()) return;
             const h = e.nativeEvent.layout.height;
             setHeaderHeight((prev) =>
-              prev === h || h <= 0 ? prev : h,
+              prev === h || h < 28 ? prev : h,
             );
           }}
         >
@@ -2201,7 +2319,7 @@ export const RoomScreen = ({
               // element instead of only dismissing the keyboard — without
               // this every button under an open keyboard needs TWO
               // taps, which reads as "laggy touch".
-              keyboardShouldPersistTaps="handled"
+              keyboardShouldPersistTaps="always"
               contentContainerStyle={{
                 paddingHorizontal: 12,
                 paddingVertical: 10,
@@ -2254,6 +2372,7 @@ export const RoomScreen = ({
             <Box className="min-w-0 flex-1">
               <Input className="rounded-2xl border border-border bg-background/60">
                 <InputField
+                  ref={composerInputRef}
                   value={draft}
                   onChangeText={handleDraftChange}
                   placeholder={tt('room.chatPlaceholder')}

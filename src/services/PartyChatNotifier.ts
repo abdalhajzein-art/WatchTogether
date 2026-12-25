@@ -21,6 +21,13 @@ export const PARTY_CHAT_CHANNEL_ID = 'w2g-party-chat-silent';
 const PARTY_CHAT_CHANNEL_NAME = 'Room Chat (Silent Popup)';
 
 let chatChannelReady: Promise<void> | null = null;
+let globalPipActive = false;
+
+export const setGlobalPipActive = (active: boolean): void => {
+  globalPipActive = active;
+};
+
+export const isGlobalPipActive = (): boolean => globalPipActive;
 
 export const ensurePartyChatChannel = (): Promise<void> => {
   if (chatChannelReady) return chatChannelReady;
@@ -29,16 +36,20 @@ export const ensurePartyChatChannel = (): Promise<void> => {
     return chatChannelReady;
   }
   chatChannelReady = notifee
-    .createChannel({
-      id: PARTY_CHAT_CHANNEL_ID,
-      name: PARTY_CHAT_CHANNEL_NAME,
-      // HIGH enables floating heads-up popups over PiP / other apps.
-      importance: AndroidImportance.HIGH,
-      visibility: AndroidVisibility.PUBLIC,
-      // Completely silent — no sound and no vibration.
-      vibration: false,
-      lights: false,
-    })
+    .requestPermission()
+    .catch(() => undefined)
+    .then(() =>
+      notifee.createChannel({
+        id: PARTY_CHAT_CHANNEL_ID,
+        name: PARTY_CHAT_CHANNEL_NAME,
+        // HIGH enables floating heads-up popups over PiP / other apps.
+        importance: AndroidImportance.HIGH,
+        visibility: AndroidVisibility.PUBLIC,
+        // Completely silent — no sound and no vibration.
+        vibration: false,
+        lights: false,
+      }),
+    )
     .then(() => undefined)
     .catch((e) => {
       chatChannelReady = null;

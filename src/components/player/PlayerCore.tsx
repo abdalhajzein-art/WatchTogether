@@ -52,6 +52,7 @@ import type { PartyContent } from '@/src/party/protocol';
 import { saveResolvedSource } from '@/src/party/roomSourceCache';
 import { PlayerSettingsDrawer, type PlaybackSpeed } from '@/src/components/player/PlayerSettingsDrawer';
 import { PIP_SUBTITLE_FONT_SIZE } from '@/src/components/player/SubtitleOverlay';
+import { setGlobalPipActive } from '@/src/services/PartyChatNotifier';
 import { SubtitleCueTicker } from '@/src/components/player/SubtitleCueTicker';
 import {
   SeriesEndOverlay,
@@ -444,6 +445,7 @@ export const PlayerCore = ({
   // pattern as livePartyRoleRef above).
   const pipActiveRef = useRef(false);
   pipActiveRef.current = pipActive;
+  useEffect(() => () => setGlobalPipActive(false), []);
   // Session-only: resets to Normal every time a new video/PlayerCore mounts,
   // rather than persisting app-wide — see the player-controls design notes'
   // "session-only vs per-server vs persisted" table.
@@ -2342,6 +2344,7 @@ export const PlayerCore = ({
   const onPipStatusChanged = useCallback(
     (e: OnPictureInPictureStatusChangedData) => {
       setPipActive(e.isActive);
+      setGlobalPipActive(!!e.isActive);
       if (e.isActive) {
         pipExitedAtRef.current = null;
         return;

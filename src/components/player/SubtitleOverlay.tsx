@@ -3,7 +3,7 @@ import { Text } from '@/components/ui/text';
 import { useSubtitleSettings } from '@/src/hooks/useSubtitleSettings';
 
 /** Compact caption size for Android activity-level PiP (shared with native). */
-export const PIP_SUBTITLE_FONT_SIZE = 2;
+export const PIP_SUBTITLE_FONT_SIZE = 13;
 
 interface SubtitleOverlayProps {
   text: string | null;

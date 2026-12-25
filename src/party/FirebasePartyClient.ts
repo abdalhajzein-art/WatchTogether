@@ -56,7 +56,7 @@ const PRESENCE_INTERVAL_MS = 8000;
 const SWEEP_DELAY_MS = 30_000;
 /** Membership liveness — how long a member entry stays listed after going
  *  silent (members whose app went to the background drop off the list). */
-const PRESENCE_TIMEOUT_MS = 30000;
+const PRESENCE_TIMEOUT_MS = 90_000;
 /** Host grace — how long guests keep waiting for a silent host (app in the
  *  background, dropped connection) before the room is declared over. Much
  *  longer than presence: a host whose phone briefly backgrounds the app

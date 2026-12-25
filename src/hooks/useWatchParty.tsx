@@ -24,7 +24,7 @@ import {
   type ServerMessage,
 } from '@/src/party/protocol';
 import { getPartyHostKey, savePartyHostKey } from '@/src/party/hostKeys';
-import { notifyIncomingPartyChat } from '@/src/services/PartyChatNotifier';
+import { isGlobalPipActive, notifyIncomingPartyChat } from '@/src/services/PartyChatNotifier';
 import {
   clearActiveRoom,
   getActiveRoom,
@@ -312,7 +312,7 @@ export const WatchPartyProvider = ({ children }: { children: React.ReactNode }) 
           // someone else while the app is in PiP or backgrounded.
           if (
             msg.from !== displayNameRef.current &&
-            AppState.currentState !== 'active'
+            (AppState.currentState !== 'active' || isGlobalPipActive())
           ) {
             void notifyIncomingPartyChat({
               id: msg.id,
