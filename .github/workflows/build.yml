@@ -1,0 +1,288 @@
+# Android APK release build.
+#
+# Signing uses the committed android/app/debug.keystore, so every build
+# is installable over the previous one. The build-time .env is written
+# from scratch by the setup-watchtogether action from its baked-in
+# inputs (TMDB key, Firebase watch-party URL, updater repo) — no
+# .env-ish file is ever read from the checkout.
+#
+# Every push to main (and manual runs) builds the APK. A RELEASE is
+# published only when the push bumps version.txt (the tracked source of
+# truth) past the latest tag — chore/docs pushes build + upload the
+# artifact for CI verification but create NO tag and NO Release entry.
+# Bump version.txt in the SAME push as any user-facing change so the
+# release publishes at exactly that number (tag == version.txt ==
+# installed).
+
+name: Build Android
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: APP_VERSION (e.g. 2.3.0). Empty bumps the patch of the latest tag.
+        required: false
+        type: string
+      create_release:
+        description: Publish a GitHub Release with the APK.
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  APP_VERSION_INPUT: ${{ github.event.inputs.app_version || '' }}
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.resolve.outputs.app_version }}
+      android_version_code: ${{ steps.resolve.outputs.android_version_code }}
+      create_release: ${{ steps.resolve.outputs.create_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin || true
+
+          bump_patch() {
+            local raw="${1#v}"
+            local major=0 minor=0 patch=0
+            IFS='.' read -r major minor patch _ <<< "${raw}.0.0"
+            echo "${major}.${minor}.$((patch + 1))"
+          }
+
+          # True when $1 > $2 (both bare x.y.z, no leading v).
+          newer_than() {
+            local top
+            top="$(printf '%s\n' "${1#v}" "${2#v}" | sort -V | tail -n 1)"
+            [ "$top" = "${1#v}" ] && [ "${1#v}" != "${2#v}" ]
+          }
+
+          version_code() {
+            # major*10000 + minor*100 + patch keeps every future bump
+            # monotonic from 1.0.0 = 10000, so an update always installs
+            # over the previously released APK.
+            local raw="${1#v}"
+            local major=0 minor=0 patch=0
+            IFS='.' read -r major minor patch _ <<< "${raw}.0.0"
+            echo $((major * 10000 + minor * 100 + patch))
+          }
+
+          VERSION="${APP_VERSION_INPUT}"
+          # The intended version lives in the one-line tracked version.txt;
+          # a stale local .env (if any fork ships one) is tolerated, and a
+          # missing one is not fatal.
+          FILE_VERSION=$(grep -E '^[0-9]+(\.[0-9]+){0,2}[[:space:]]*$' version.txt 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)
+          ENV_VERSION=$(grep -E '^APP_VERSION=' .env 2>/dev/null | cut -d= -f2- | tr -d '[:space:]' || true)
+          INTENDED_VERSION="${FILE_VERSION:-${ENV_VERSION}}"
+          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n 1 || true)
+
+          # Standing rule (enforced here): the tag, version.txt and the
+          # installed APK must all name the same version — a release is
+          # built at exactly the bumped number, never a drift apart.
+          NO_BUMP_CHORE_PUSH=false
+          if [ -z "$VERSION" ]; then
+            # A bumped version.txt (newer than every tag) wins — a
+            # release is then built at exactly that version.
+            if [ -n "$INTENDED_VERSION" ] && { [ -z "$LATEST_TAG" ] || newer_than "$INTENDED_VERSION" "$LATEST_TAG"; }; then
+              VERSION="$INTENDED_VERSION"
+            elif [ -n "$INTENDED_VERSION" ] && [ -n "$LATEST_TAG" ]; then
+              # RELEASE GATING: this push did NOT bump the version, so it
+              # is a chore/docs push: build + upload the artifact (CI
+              # verification) at that version, but create NO tag and NO
+              # Release entry. A release is reserved for real version
+              # bumps.
+              VERSION="$INTENDED_VERSION"
+              NO_BUMP_CHORE_PUSH=true
+            elif [ -n "$LATEST_TAG" ]; then
+              VERSION="$(bump_patch "$LATEST_TAG")"
+            else
+              VERSION="$(bump_patch "${INTENDED_VERSION:-2.2.0}")"
+            fi
+          fi
+
+          CODE="$(version_code "$VERSION")"
+
+          CREATE_RELEASE=true
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.create_release || 'true' }}" != "true" ]; then
+            CREATE_RELEASE=false
+          fi
+          if [ "$NO_BUMP_CHORE_PUSH" = "true" ]; then
+            CREATE_RELEASE=false
+          fi
+
+          echo "app_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "create_release=${CREATE_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Building WatchTogether ${VERSION} (${CODE}), release=${CREATE_RELEASE}, previous_tag=${LATEST_TAG:-none}"
+
+  # The APK job never starts on a broken tree: the same typecheck +
+  # offline regression suite that runs in ci.yml is a prerequisite here,
+  # so a Release can never be published from a commit whose checks are
+  # red.
+  checks:
+    name: Typecheck + offline tests
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Offline regression suite
+        run: npm test
+
+  android:
+    name: Android APK
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup WatchTogether
+        uses: ./.github/actions/setup-watchtogether
+        with:
+          app_version: ${{ needs.version.outputs.app_version }}
+          android_version_code: ${{ needs.version.outputs.android_version_code }}
+          # Subtitle keys live in repo secrets (never in source). The
+          # `||` fallback keeps the build working on forks/without the
+          # secrets configured; a set secret always wins.
+          tmdb_api_key: ${{ secrets.TMDB_API_KEY || '10116fa302c8fe0c2cbc38be17aa65a5' }}
+          wyzie_api_key: ${{ secrets.WYZIE_API_KEY }}
+          opensubtitles_api_key: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          subdl_api_key: ${{ secrets.SUBDL_API_KEY }}
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle (build cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      # No android-actions/setup-android here: it installs the legacy
+      # "tools" package, which Google removed from the SDK repository
+      # (the action then exits 1). ubuntu-latest runners already ship
+      # the Android SDK with licenses pre-accepted, and AGP installs
+      # any missing components itself.
+
+      - name: Assemble release APK
+        working-directory: android
+        env:
+          # armv7 + arm64: every phone from ~2013 onward. 32-bit devices
+          # install the v7 libs, 64-bit devices pick arm64 at install time —
+          # shipping both never gets rejected anywhere. x86/x86_64 stay out
+          # (emulator-only, and they would roughly double the APK again).
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: armeabi-v7a,arm64-v8a
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Rename APKs
+        env:
+          APP_VERSION: ${{ needs.version.outputs.app_version }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk "WatchTogether-${APP_VERSION}-armeabi-v7a.apk"
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "WatchTogether-${APP_VERSION}-arm64-v8a.apk"
+          cp android/app/build/outputs/apk/release/app-universal-release.apk "WatchTogether-${APP_VERSION}-universal.apk" 2>/dev/null || \
+          cp android/app/build/outputs/apk/release/app-release.apk "WatchTogether-${APP_VERSION}-universal.apk"
+          ls -la WatchTogether-*.apk
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WatchTogether-${{ needs.version.outputs.app_version }}-android
+          path: |
+            WatchTogether-${{ needs.version.outputs.app_version }}-armeabi-v7a.apk
+            WatchTogether-${{ needs.version.outputs.app_version }}-arm64-v8a.apk
+            WatchTogether-${{ needs.version.outputs.app_version }}-universal.apk
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [version, android]
+    if: needs.version.outputs.create_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: WatchTogether-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          # Release notes come from CHANGELOG.md — the section for THIS
+          # version, nothing else.
+          NOTES_FILE="$(mktemp)"
+          awk -v ver="$VERSION" '
+            BEGIN { insec = 0 }
+            /^## / {
+              insec = ($0 ~ "^## " ver "([ —-]|$)")
+              next
+            }
+            insec { print }
+          ' CHANGELOG.md > "$NOTES_FILE"
+          if [ ! -s "$NOTES_FILE" ]; then
+            echo "WatchTogether ${VERSION}. See CHANGELOG.md for details." > "$NOTES_FILE"
+          fi
+          # Exactly SIX APK assets per release: the three versioned APKs
+          # (arm64 / v7 / universal) PLUS three no-version sibling copies
+          # (WatchTogether-arm64-v8a.apk, …). The smart download page links
+          # to releases/latest/download/<sibling>.apk — a STATIC URL that
+          # needs no GitHub API call, because the API lane (60 req/h per
+          # shared CGNAT IP, unauthenticated) fails real visitors and
+          # dumps them on the release page to pick an APK by hand.
+          cp "dist/WatchTogether-${VERSION}-arm64-v8a.apk" "dist/WatchTogether-arm64-v8a.apk"
+          cp "dist/WatchTogether-${VERSION}-armeabi-v7a.apk" "dist/WatchTogether-armeabi-v7a.apk"
+          cp "dist/WatchTogether-${VERSION}-universal.apk" "dist/WatchTogether-universal.apk"
+          gh release create "v${VERSION}" \
+            dist/WatchTogether-"${VERSION}"-arm64-v8a.apk \
+            dist/WatchTogether-"${VERSION}"-armeabi-v7a.apk \
+            dist/WatchTogether-"${VERSION}"-universal.apk \
+            dist/WatchTogether-arm64-v8a.apk \
+            dist/WatchTogether-armeabi-v7a.apk \
+            dist/WatchTogether-universal.apk \
+            --title "WatchTogether ${VERSION}" \
+            --notes-file "$NOTES_FILE" \
+            --target "${{ github.sha }}"

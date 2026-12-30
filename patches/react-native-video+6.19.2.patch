@@ -1,0 +1,219 @@
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt
+index bb945fe..9ad9274 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ExoPlayerView.kt
+@@ -4,6 +4,8 @@ import android.content.Context
+ import android.graphics.Color
+ import android.graphics.drawable.GradientDrawable
+ import android.util.AttributeSet
++import android.view.LayoutInflater
++import android.view.ViewGroup
+ import android.view.View
+ import android.view.View.MeasureSpec
+ import android.widget.FrameLayout
+@@ -17,6 +18,7 @@ import androidx.media3.ui.DefaultTimeBar
+ import androidx.media3.ui.PlayerView
+ import com.brentvatne.common.api.ResizeMode
+ import com.brentvatne.common.api.SubtitleStyle
++import com.brentvatne.react.R
+ 
+ @UnstableApi
+ class ExoPlayerView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0) :
+@@ -36,21 +38,34 @@ class ExoPlayerView @JvmOverloads constructor(context: Context, attrs: Attribute
+         visibility = View.GONE
+     }
+ 
+-    private val playerView = PlayerView(context).apply {
+-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+-        setShutterBackgroundColor(Color.TRANSPARENT)
+-        useController = true
+-        controllerAutoShow = true
+-        controllerHideOnTouch = true
+-        controllerShowTimeoutMs = 5000
+-        // Don't show subtitle button by default - will be enabled when tracks are available
+-        setShowSubtitleButton(false)
+-        // Enable proper surface view handling to prevent rendering issues
+-        setUseArtwork(false)
+-        setDefaultArtwork(null)
+-        // Ensure proper video scaling - start with FIT mode
+-        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+-    }
++    // W2G PATCH (v1.0.27): inflate from XML so media3 honors the surface
++    // type at construction — the only point where it supports the choice.
++    // The stock `PlayerView(context)` always built a SURFACE_VIEW and the
++    // runtime updateSurfaceView hook below is a TODO stub, so the app's
++    // viewType=TEXTURE prop was a complete no-op: the surface was torn
++    // down and re-created on every PiP enter/exit and on the PiP reparent,
++    // racing player.release() at the return boundary (the app's own
++    // comments name that race as its old native crash window). A
++    // TextureView (w2g_player_view.xml, app:surface_type="texture_view")
++    // survives view reparenting without surface teardown.
++    private val playerView: PlayerView =
++        (LayoutInflater.from(context).inflate(R.layout.w2g_player_view, null, false) as PlayerView).apply {
++            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
++            setShutterBackgroundColor(Color.TRANSPARENT)
++            useController = false
++            controllerAutoShow = false
++            controllerHideOnTouch = false
++            isFocusable = false
++            isFocusableInTouchMode = false
++            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
++            // Don't show subtitle button by default - will be enabled when tracks are available
++            setShowSubtitleButton(false)
++            // Enable proper surface view handling to prevent rendering issues
++            setUseArtwork(false)
++            setDefaultArtwork(null)
++            // Ensure proper video scaling - start with FIT mode
++            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
++        }
+ 
+     init {
+         // Add PlayerView with explicit layout parameters
+@@ -140,7 +153,11 @@ class ExoPlayerView @JvmOverloads constructor(context: Context, attrs: Attribute
+     }
+ 
+     fun updateSurfaceView(viewType: Int) {
+-        // TODO: Implement proper surface type switching if needed
++        // W2G PATCH (v1.0.27): intentionally still a no-op — media3
++        // supports the surface-type choice only at CONSTRUCTION, which the
++        // playerView above now makes (texture_view via
++        // w2g_player_view.xml). The app renders every <Video> with
++        // viewType=TEXTURE, so a runtime switch path is not needed.
+     }
+ 
+     val isPlaying: Boolean
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/PictureInPictureUtil.kt b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/PictureInPictureUtil.kt
+index 5e36ef2..628d097 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/PictureInPictureUtil.kt
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/PictureInPictureUtil.kt
+@@ -45,7 +45,19 @@ object PictureInPictureUtil {
+             view.setIsInPictureInPicture(info.isInPictureInPictureMode)
+             if (!info.isInPictureInPictureMode && activity.lifecycle.currentState == Lifecycle.State.CREATED) {
+                 // when user click close button of PIP
+-                if (!view.playInBackground) view.setPausedModifier(true)
++                // W2G PATCH (v4.5.2): DISMISSAL ALWAYS PAUSES — drop the
++                // `!view.playInBackground` gate. The watch-party room sets
++                // playInBackground so its broadcast survives a plain Home
++                // press, which made closing the PiP window a NO-OP there:
++                // the audio kept streaming with no window, and the JS-side
++                // dismissal detection (which needs this native pause event
++                // to reach it event-driven, because JS timers are frozen
++                // while the app is backgrounded) never fired — the room
++                // never took its back-button temporary exit. Pausing here is
++                // always correct on DISMISSAL (the X means "stop showing
++                // me this"); playInBackground still keeps the stream alive
++                // on the plain background-without-PiP path.
++                view.setPausedModifier(true)
+             }
+         }
+ 
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
+index e16ac96..37247e4 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
+@@ -1330,9 +1330,23 @@ public class ReactExoplayerView extends FrameLayout implements
+ 
+         if (playWhenReady) {
+             this.hasAudioFocus = requestAudioFocus();
+-            if (this.hasAudioFocus) {
+-                player.setPlayWhenReady(true);
+-            }
++            // W2G PATCH (v4.7.3): A DENIED FOCUS REQUEST MUST NOT
++            // SILENTLY SWALLOW THE PLAY COMMAND. The stock gate —
++            // `if (this.hasAudioFocus) player.setPlayWhenReady(true);` —
++            // left ExoPlayer parked forever: the media parsed, the first
++            // frame showed, the buffer bar grew, and the playhead never
++            // moved, while the JS side believed it was playing (its
++            // transport showed the PAUSE icon over a frozen video —
++            // «بيوصل الفيديو لكن ما بيبدأ», every content type, every
++            // entry point; every play toggle re-entered the same
++            // swallowed path). On API 31+ a backgrounded request (and on
++            // many OEM ROMs an aggressive audio manager) can DENY the
++            // request outright. The honest law: start playback anyway —
++            // the OS dispatches AUDIOFOCUS_LOSS if we truly must not
++            // play, the listener pauses then, and the app mirrors it
++            // in JS. hasAudioFocus keeps the granted value, so a later
++            // play/resume path re-requests honestly.
++            player.setPlayWhenReady(true);
+         } else {
+             player.setPlayWhenReady(false);
+         }
+@@ -2502,9 +2516,25 @@ public class ReactExoplayerView extends FrameLayout implements
+         } else {
+-            rootView.removeView(exoPlayerView);
++            if (exoPlayerView.getParent() instanceof android.view.ViewGroup) {
++                ((android.view.ViewGroup) exoPlayerView.getParent()).removeView(exoPlayerView);
++            }
+             if (!rootViewChildrenOriginalVisibility.isEmpty()) {
+-                for (int i = 0; i < rootView.getChildCount(); i++) {
+-                    rootView.getChildAt(i).setVisibility(rootViewChildrenOriginalVisibility.get(i));
++                // W2G PATCH (v1.0.27): restore by INDEX-BOUNDED pairs and
++                // CLEAR the capture afterwards. The stock loop re-applied
++                // the STALE first capture on every later PiP cycle (the
++                // list was only ever cleared in exitPictureInPictureMode):
++                // decor children that legitimately changed visibility in
++                // between were forced back to cycle-1 values, and a decor
++                // that GAINED a child mid-cycle would throw
++                // IndexOutOfBoundsException deep inside the PiP reparent —
++                // exactly at the return-to-app boundary.
++                int restoreCount = Math.min(
++                        rootView.getChildCount(),
++                        rootViewChildrenOriginalVisibility.size());
++                for (int i = 0; i < restoreCount; i++) {
++                    rootView.getChildAt(i)
++                            .setVisibility(rootViewChildrenOriginalVisibility.get(i));
+                 }
++                rootViewChildrenOriginalVisibility.clear();
+                 addView(exoPlayerView, 0, layoutParams);
+                 reLayoutControls();
+             }
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerViewManager.kt b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerViewManager.kt
+index b9e0656..7611b7f 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerViewManager.kt
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerViewManager.kt
+@@ -68,8 +68,18 @@ class ReactExoplayerViewManager(private val config: ReactExoplayerConfig) : View
+     }
+ 
+     override fun onDropViewInstance(view: ReactExoplayerView) {
+-        view.cleanUpResources()
++        // W2G PATCH (v1.0.27): un-parent from the PiP decor FIRST, then
++        // release. The stock order released the player while its view was
++        // still live in the activity's decor root, then reparented a
++        // released player's view — the release-vs-surface race window at
++        // the return-from-PiP / room-pop boundary.
+-        view.exitPictureInPictureMode()
++        try {
++            if (view.isAttachedToWindow) {
++                view.exitPictureInPictureMode()
++            }
++        } catch (_: Throwable) {
++        }
++        view.cleanUpResources()
+         ReactNativeVideoManager.getInstance().unregisterView(this)
+     }
+ 
+diff --git a/node_modules/react-native-video/android/src/main/res/layout/w2g_player_view.xml b/node_modules/react-native-video/android/src/main/res/layout/w2g_player_view.xml
+new file mode 100644
+index 0000000..43c773d
+--- /dev/null
++++ b/node_modules/react-native-video/android/src/main/res/layout/w2g_player_view.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  W2G PATCH (v1.0.27): media3 only honors the surface-type choice at
++  CONSTRUCTION time (the stock ExoPlayerView built `PlayerView(context)`
++  programmatically, which is always a SurfaceView, and the manager's
++  runtime `updateSurfaceView` hook is an empty TODO stub — so the app's
++  viewType=TEXTURE prop was silently ignored). A SurfaceView is destroyed
++  and re-created on every PiP enter/exit and on the PiP reparent — the
++  exact release-vs-surface race window the app crashes in at the
++  return-from-PiP boundary. A TextureView survives view reparenting
++  without surface teardown. See ExoPlayerView.kt.
++-->
++<androidx.media3.ui.PlayerView
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    app:surface_type="texture_view"
++    app:use_controller="false" />
