@@ -458,7 +458,12 @@ export interface ResolveOptions {
 export const resolveAllLinks = async (
   metaInput: TmdbMeta,
   opts: ResolveOptions = {},
-): Promise<{ links: ExtractorLink[]; progress: ProviderProgress[] }> => {
+): Promise<{
+  links: ExtractorLink[];
+  progress: ProviderProgress[];
+  /** v1.0.36 — the walk's ENRICHED ORIGIN (see the return below). */
+  originArabic: boolean;
+}> => {
   await hydrateCookieJar();
   const providers = await getActiveProviders();
   const maxPer = opts.maxLinksPerProvider ?? 12;
@@ -680,15 +685,10 @@ export const resolveAllLinks = async (
     // Staged lanes are INVISIBLE: their links bucket up and their
     // progress lives in stagedStatus, never in the shared progress map —
     // the strict-priority visuals the user asked for stay intact.
-    // v1.0.11 — one exception, the FOREIGN EARLY SURFACE below: on a
-    // foreign walk, a staged WAVE-2 lane (the TMDB-keyed embed fleet)
-    // whose bucket just received its FIRST link may surface it while
-    // the live list is still empty.
     const bucket = staged ? [] as ExtractorLink[] : null;
     const emit = (link: ExtractorLink) => {
       if (bucket) {
         bucket.push(link);
-        if (bucket.length === 1) maybeEarlySurfaceStaged(provider, bucket);
         return;
       }
       pushLink(provider, link);
@@ -837,19 +837,10 @@ export const resolveAllLinks = async (
   // its wave officially opens. Wave 3 (open hosts — title-searched,
   // content-blind) never early-surfaces, and the Arabic walk (the
   // user's quarantine world) is untouched.
-  const earlySurfacedIds = new Set<string>();
-  const maybeEarlySurfaceStaged = (
-    provider: Provider,
-    bucket: ExtractorLink[],
-  ): void => {
-    if (isArabic) return;
-    if (links.length > 0) return; // a live lane answered — keep strict order
-    if (earlySurfacedIds.has(provider.id)) return;
-    if ((waveOfProvider(provider) ?? 9) !== 2) return; // embed fleet only
-    earlySurfacedIds.add(provider.id);
-    stagedBuckets.set(provider.id, bucket); // runOne re-sets the same ref
-    adoptStaged(provider);
-  };
+  // v1.0.36 — REPEALED (the flat wave): the foreign embed fleet now runs
+  // LIVE in wave 1 beside vidrock, so foreign staging no longer exists
+  // and there is nothing to early-surface. The Arabic walk's staging
+  // (Dailymotion's hedge) is untouched below.
 
   // v3.7.8 — the walk IS the user's order: عرب سيد (1) → Dailymotion (2) →
   // YouTube (3), each lane in its own wave, each ending the walk the
@@ -863,9 +854,6 @@ export const resolveAllLinks = async (
   // every earlier lane before it decides (see below), so the tier runs
   // LIVE or never at all.
   const waves: StrategyWave[] = [1, 2, 3];
-  /** v1.0.9 — the wave whose healthy gate ended the walk (null = all
-   * waves ran). Drives the FOREIGN BACKGROUND HARVEST below. */
-  let brokeAtWave: StrategyWave | null = null;
   let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHedge = (): void => {
     if (hedgeTimer) clearTimeout(hedgeTimer);
@@ -1041,6 +1029,66 @@ export const resolveAllLinks = async (
       }
     }
 
+    // ── v1.0.36 — THE FOREIGN FLAT WAVE (the «نبسط الاستراتيجية» ─────
+    // directive) ─────────────────────────────────────────────────────────
+    //
+    // THE REPORT (the 1.0.34/35 field recordings + the live simulation,
+    // scripts/sim-foreign-live.ts): Lucy's VERIFIED link lands at +0.5s
+    // yet the user waited 74s — the sequential tiers ate the rest. The
+    // wave gate probed vidrock's links for up to ~20s (three 4.5s probe
+    // rounds + gaps) before the embed lane was even ALLOWED to start,
+    // then the embed scrape ran its own ~40s, then the room's auto-pick
+    // probed the head again. Every tier paid for the previous tier's
+    // uncertainty.
+    //
+    // THE LAW: for FOREIGN content every TMDB-keyed lane (vidrock + the
+    // embed fleet, all wave 1 now) runs from t=0 in parallel. The walk
+    // RETURNS the moment a link has landed and 2.5s passed without
+    // another (the settle) — playback never waits for the slowest
+    // scraper; still-grinding lanes keep filling the sheet in the
+    // background through the same progressive `onLink` seam (their
+    // runs are already live, so late links surface exactly like
+    // budget-exceeded lanes always did). No probe gate, no hedge tiers:
+    // EMISSION IS TRUST — the resolve-time peek already read the
+    // master, the player's own onError owns the dead-candidate walk
+    // (cheap since the v1.0.35 no-remount failover), and the open
+    // hosts remain the wave-3 last resort for titles nothing carries.
+    // The Arabic walk keeps its full sequential/quarantine world below.
+    if (!isArabic) {
+      waveProviders.forEach((p) => {
+        void runOne(p, false).catch(() => {});
+      });
+      await new Promise<void>((resolve) => {
+        let lastCount = links.length;
+        let settledAt: number | null = null;
+        const poll = setInterval(() => {
+          const allSettled = waveProviders.every((p) =>
+            rawRunSettled.has(p.id),
+          );
+          if (allSettled) {
+            clearInterval(poll);
+            resolve();
+            return;
+          }
+          if (links.length !== lastCount) {
+            lastCount = links.length;
+            settledAt = Date.now();
+          }
+          if (lastCount > 0) {
+            if (settledAt === null) settledAt = Date.now();
+            if (Date.now() - settledAt >= 2_500) {
+              clearInterval(poll);
+              resolve();
+            }
+          }
+        }, 250);
+      });
+      // Emission is trust — the walk ends here; background lanes keep
+      // surfacing their late links through onLink.
+      if (links.length) break;
+      continue;
+    }
+
     await Promise.all(
       waveProviders.map((p) => {
         const staged = stagedRuns.get(p.id);
@@ -1084,7 +1132,6 @@ export const resolveAllLinks = async (
         if (healthy) break;
       }
       if (healthy) {
-        brokeAtWave = wave;
         break;
       }
       // All dead so far → the next wave runs (a worse-but-alive source
@@ -1159,61 +1206,23 @@ export const resolveAllLinks = async (
   }
   emitProgress();
 
-  // ── v1.0.9 — THE FOREIGN BACKGROUND HARVEST ────────────────────────────
-  //
-  // THE REPORT («الركاكة بالبحث… ما بحصل دائماً على جودات متعددة», the
-  // Lucy live audit): a foreign walk that gates healthy at wave 1
-  // (vidrock answered) BREAKS there — the embed fleet's staged bucket
-  // is dropped by the v1.0.6 law, so the sheet offers ONE family of
-  // servers and nothing else. For FOREIGN content that strictness buys
-  // nothing: every wave-2 lane is keyed by the exact TMDB id (it cannot
-  // seat a same-titled different production — the reason the Arabic
-  // quarantine exists does not apply here), and the quality-first UI
-  // lives on having MANY servers' rungs to merge.
-  //
-  // THE LAW: when a foreign walk ends at wave 1's healthy gate, the
-  // never-run wave-2 lanes keep filling the sheet IN THE BACKGROUND —
-  // playback already started on vidrock's healthy link (zero start
-  // latency paid), and the embed rows (with their peeked ladders) merge
-  // in seconds later through the same progressive `onLink` seam. A
-  // staged lane (the hedge fired while vidrock was slow) is ADOPTED —
-  // its scrape already ran; only the never-started lanes run fresh.
-  // Wave 3 (open hosts) is deliberately NOT harvested: it searches by
-  // title, not TMDB id, so it is content-blind — exactly the class the
-  // v1.0.3/v1.0.6 laws exist to keep away from an already-playing
-  // episode. Arabic content never harvests (its quarantine world is
-  // untouched).
-  if (!isArabic && brokeAtWave === 1) {
-    const harvest = participants.filter(
-      (p) =>
-        waveOfProvider(p) === 2 &&
-        !ranLive.has(p.id) &&
-        !adoptedProviders.has(p.id),
-    );
-    if (harvest.length) {
-      for (const p of harvest) {
-        const staged = stagedRuns.get(p.id);
-        if (staged) {
-          // The hedge already scraped this lane while vidrock resolved:
-          // surface its bucket once the run (and any past-budget raw
-          // grind still appending to it) settles — no re-scrape, and the
-          // late tail lands too.
-          void Promise.allSettled([
-            staged,
-            rawRuns.get(p.id) ?? Promise.resolve(),
-          ]).then(() => adoptStaged(p));
-        } else {
-          void runOne(p, false).catch(() => {});
-        }
-      }
-    }
-  }
+  // v1.0.9's FOREIGN BACKGROUND HARVEST is REPEALED by the v1.0.36 flat
+  // wave: the embed fleet no longer lives in a later wave that needed
+  // adopting after the fact — it runs beside vidrock from t=0, and its
+  // links surface through the same progressive `onLink` seam while the
+  // walk settles. (The harvest's own rationale — TMDB-keyed lanes
+  // beside an already-playing foreign episode — is now the DESIGN.)
 
   return {
     links: sortLinks(dedupeLinks(links), opts.userLang ?? 'ar'),
     progress: participants.map(
       (p) => progress.get(p.id) ?? makeProgress(p, 'idle'),
     ),
+    // v1.0.36 — the ENRICHED ORIGIN, threaded out for the screens: the
+    // room/player metas are bare (enrichment happens inside the walk),
+    // so the auto-pick learns from the walk itself whether this is
+    // foreign content (blind-start) or the Arabic fleet (probe-gated).
+    originArabic: isArabic,
   };
 };
 

@@ -576,6 +576,20 @@ export const PlayerScreen = ({
     // wait at ~3 rounds so a fully-dead resolve still surfaces an
     // actionable state instead of spinning forever.
     const attempt = ++autoPlayAttemptRef.current;
+    // v1.0.36 — FOREIGN: EMISSION IS TRUST (the «نبسط الاستراتيجية»
+    // directive + the 74s-Lucy report). The flat wave's first candidate
+    // starts BLIND — no probeFirstHealthy storm (each XHR chain starved
+    // the JS thread, which is what made the whole app feel heavy while
+    // the player searched), no deep-list re-probe, no slow-network
+    // inquest: ExoPlayer's own onLoad/onError is the gate, and onError
+    // hands the next candidate to the no-remount failover. The Arabic
+    // fleet keeps its proven probe-gated race below.
+    if (providerLinksState.originArabic === false && orderedLinks.length) {
+      const pick = orderedLinks[0];
+      providerAutoPlayedRef.current = true;
+      playProviderLink({ link: pick, headers: linkHeaders(pick) });
+      return;
+    }
     void probeFirstHealthy(orderedLinks, 4)
       .catch(() => null)
       .then((healthy) => {

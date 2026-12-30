@@ -2,7 +2,7 @@
   "expo": {
     "name": "WatchTogether",
     "slug": "watchtogether",
-    "version": "1.0.35",
+    "version": "1.0.36",
     "orientation": "default",
     "icon": "./assets/applogo/ic_launcher.png",
     "userInterfaceStyle": "dark",
@@ -23,7 +23,7 @@
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ],
       "package": "com.watchtogether",
-      "versionCode": 10035
+      "versionCode": 10036
     },
     "plugins": [
       [

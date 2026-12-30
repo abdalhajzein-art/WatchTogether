@@ -269,24 +269,30 @@ block('FOCUS strategy routing', () => {
     'embed skipped for arabic',
     strategyWaveFor(provider('embed:rive'), true) === null,
   );
+  // v1.0.36 — THE FOREIGN FLAT WAVE: the embed fleet runs BESIDE
+  // vidrock in wave 1 (parallel, no tiers); open hosts stay wave 3.
   ok(
-    'embed wave 2 for foreign',
-    strategyWaveFor(provider('embed:vidsrc'), false) === 2,
+    'embed in the flat wave 1 for foreign',
+    strategyWaveFor(provider('embed:vidsrc'), false) === 1,
   );
   ok(
     'embed-server kind routed by kind, not id',
     strategyWaveFor(
       { ...provider('ext-1'), kind: 'embed-server' } as Provider,
       false,
-    ) === 2,
+    ) === 1,
   );
   ok(
-    'each embed server lands in wave 2 (foreign only)',
+    'each embed server lands in the flat wave 1 (foreign only)',
     ['vidlink', 'videasy', 'cinejoy', 'vidfast', 'cinesrc', 'screenscape'].every(
       (id) =>
-        strategyWaveFor(provider(`embed:${id}`), false) === 2 &&
+        strategyWaveFor(provider(`embed:${id}`), false) === 1 &&
         strategyWaveFor(provider(`embed:${id}`), true) === null,
     ),
+  );
+  ok(
+    'vidrock joins the same flat wave',
+    strategyWaveFor(provider('vidrock'), false) === 1,
   );
   // v3.6.0 — the open hosts (Archive/Rutube/OK) run BEFORE the embed
   // fleet: they are the lanes that answered in the field.

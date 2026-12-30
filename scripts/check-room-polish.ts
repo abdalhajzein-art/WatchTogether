@@ -119,3 +119,55 @@ assert.ok(
   room.includes('kbProgress.value = withTiming(0, { duration: 200 });'),
   'RoomScreen: the held dismiss must ANIMATE down (no instant teardown)',
 );
+
+// ── v1.0.36 — THE FLAT WAVE + THE INSTANT PICK ──────────────────────────
+// The «نبسط الاستراتيجية» directive + the 74s-Lucy report: foreign lanes
+// run in ONE parallel wave; the first RESOLVE-VERIFIED link (a peeked
+// vidrock ladder) plays the moment it lands; the walk-end pick is BLIND
+// for foreign content (no probe storm — the JS thread stays free, which
+// is what kept the whole room heavy while the player searched).
+assert.ok(
+  read('src/providers/strategy.ts').includes("provider.kind === 'embed-server' || provider.id.startsWith('embed:')"),
+    'strategy: the embed fleet must join vidrock in the flat wave 1',
+);
+assert.ok(
+  read('src/providers/strategy.ts').includes('return 1;') &&
+    read('src/providers/strategy.ts').includes(
+      "if (provider.id.startsWith('open:')) return 3;",
+    ),
+  'strategy: foreign embeds wave 1, open hosts stay wave 3',
+);
+assert.ok(
+  room.includes('THE INSTANT PICK'),
+  'RoomScreen: the first resolve-verified vidrock link must play instantly',
+);
+assert.ok(
+  room.includes("link.source === 'vidrock' &&") &&
+    room.includes('(link.ladderMinHeight != null ||'),
+  'RoomScreen: the instant pick is gated to peeked (verified) ladders',
+);
+assert.ok(
+  room.includes('result.originArabic === false'),
+  'RoomScreen: the foreign walk-end pick is BLIND (emission is trust)',
+);
+assert.ok(
+  room.includes('RENDER COALESCING') &&
+    room.includes('setTimeout(flushEngineLinks, 150)'),
+  'RoomScreen: progressive link updates must coalesce (room jank fix)',
+);
+const upl = read('src/hooks/useProviderLinks.ts');
+assert.ok(
+  upl.includes('RENDER COALESCING') && upl.includes('originArabic'),
+  'useProviderLinks: coalesced renders + the origin flag threaded out',
+);
+const player = read('src/screens/PlayerScreen.tsx');
+assert.ok(
+  player.includes('providerLinksState.originArabic === false'),
+  'PlayerScreen: the foreign auto-pick starts blind (no probe storm)',
+);
+const reg = read('src/providers/registry.ts');
+assert.ok(
+  reg.includes('THE FOREIGN FLAT WAVE') &&
+    reg.includes('if (links.length) break;'),
+  'registry: the foreign flat wave settles and returns — no probe gate',
+);

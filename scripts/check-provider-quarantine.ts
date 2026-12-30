@@ -622,18 +622,15 @@ const main = async (): Promise<void> => {
   }
 
   console.log(
-    '\n--- G. THE FOREIGN TWIN, v1.0.9 LAW: staged embed lane behind healthy vidrock is ADOPTED by the background harvest ---',
+    '\n--- G. THE FOREIGN TWIN, v1.0.36 LAW: vidrock and the embed lane run in ONE parallel wave ---',
   );
 
   {
-    // v1.0.7 pinned the staged bucket DROPPED here ("strict priority,
-    // foreign content too"). The Lucy live audit («الركاكة بالبحث… ما
-    // بحصل دائماً على جودات متعددة», 2026-12-24) inverted that pin for
-    // FOREIGN content: every wave-2 lane is TMDB-keyed (it cannot seat a
-    // same-titled different production — the reason the ARABIC
-    // quarantine exists does not apply), so v1.0.9's background harvest
-    // adopts the staged bucket and keeps filling the sheet after the
-    // walk returns. The CONTENT-BLIND tier (YouTube) keeps the old law —
+    // The v1.0.9 harvest law is REPLACED by the flat wave: the embed
+    // fleet no longer lives in a later tier that needed adopting — it
+    // runs BESIDE vidrock from t=0, both TMDB-keyed, and the walk waits
+    // for their settle (or returns early once links landed and 2.5s
+    // passed). The CONTENT-BLIND tier (YouTube) keeps the old law —
     // its buckets stay dropped (see A–F above).
     const outcome = await runWalk({
       meta: foreignMeta(),
@@ -641,35 +638,32 @@ const main = async (): Promise<void> => {
         lane('vidrock', 300, () => [mp4Link('vidrock')]),
         lane('embed:test', 450, () => [mp4Link('embed:test', 480)], 'embed-server'),
       ],
-      // Wave 1's first probe answers healthy — the walk ends right there,
-      // with the embed lane staged and still pending.
-      plan: (links, call) =>
-        call === 1 ? (links.find((l) => l.source === 'vidrock') ?? null) : null,
+      plan: () => null,
       settleMs: 700,
     });
 
     expect(
-      'G1. return snapshot: vidrock alone (the walk returned before the staged lane settled — playback never waits)',
+      'G1. return snapshot: BOTH families (the flat wave ran the lanes in parallel)',
       outcome.result.links.length,
-      1,
+      2,
     );
     expect(
-      'G2. the staged embed search ran (the trusted-tier hedge is untouched)',
+      'G2. the embed lane executed once (parallel from t=0 — no staging, no harvest)',
       timesExecuted('embed:test'),
       1,
     );
     expect(
-      'G3. v1.0.9 HARVEST: the staged bucket was ADOPTED after the walk — embed:test: 1',
+      'G3. the embed row seats in the live list',
       countFor(outcome, 'embed:test'),
       1,
     );
     expect(
-      'G4. the late row merges into the live list via onLink',
+      'G4. both rows merge into the live list via onLink',
       outcome.lastAll.length,
       2,
     );
     expect(
-      'G5. the adopted row IS the embed server’s (the sheet gains a server family)',
+      'G5. the embed row IS the embed server’s (the sheet gains a server family)',
       outcome.lastAll.some((l) => l.source === 'embed:test'),
       true,
     );

@@ -24,6 +24,13 @@ export interface ProviderLinksState {
   /** Total links found (before dedupe). */
   rawCount: number;
   reload: () => void;
+  /**
+   * v1.0.36 — the walk's ENRICHED ORIGIN, threaded out of the engine:
+   * `false` means foreign content (the flat wave — the auto-pick may
+   * blind-start its first candidate), `true` the Arabic fleet (the
+   * probe-gated world), `null` before the walk settles.
+   */
+  originArabic: boolean | null;
   /** v1.0.8 — merge externally-discovered links (the player's YouTube
    * rescue) into the live list: deduped, re-sorted, rendered by the
    * sheet immediately. */
@@ -35,6 +42,7 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
   const [progress, setProgress] = useState<ProviderProgress[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [originArabic, setOriginArabic] = useState<boolean | null>(null);
   const [nonce, setNonce] = useState(0);
   const metaKey = meta
     ? `${meta.tmdbId}:${meta.mediaType}:${meta.season ?? 'x'}:${meta.episode ?? 'x'}`
@@ -46,28 +54,56 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
       setLinks([]);
       setProgress([]);
       setLoading(false);
+      setOriginArabic(null);
       return;
     }
     cancelledRef.current = false;
     setLoading(true);
     setError(null);
     setLinks([]);
+    setOriginArabic(null);
+
+    // v1.0.36 — RENDER COALESCING: every progressive onLink/onProgress
+    // used to re-render the consumer screen immediately; a 150ms
+    // trailing batch keeps the list visually live while the JS thread
+    // breathes (the «التطبيق ثقيل أثناء البحث» report).
+    let latestAll: ExtractorLink[] | null = null;
+    let latestProgress: ProviderProgress[] | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      flushTimer = null;
+      if (cancelledRef.current) return;
+      if (latestAll) setLinks(latestAll);
+      if (latestProgress) setProgress(latestProgress);
+      latestAll = null;
+      latestProgress = null;
+    };
+    const scheduleFlush = () => {
+      if (!flushTimer) flushTimer = setTimeout(flush, 150);
+    };
 
     void resolveAllLinks(meta, {
       userLang: getLanguage() === 'ar' ? 'ar' : 'en',
       onLink: (_link, all) => {
         if (cancelledRef.current) return;
-        setLinks(all);
+        latestAll = all;
+        scheduleFlush();
       },
       onProgress: (p) => {
         if (cancelledRef.current) return;
-        setProgress(p);
+        latestProgress = p;
+        scheduleFlush();
       },
     })
       .then((result) => {
         if (cancelledRef.current) return;
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
         setLinks(result.links);
         setProgress(result.progress);
+        setOriginArabic(result.originArabic);
         setLoading(false);
         if (!result.links.length) {
           setError('no-sources');
@@ -81,6 +117,7 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
 
     return () => {
       cancelledRef.current = true;
+      if (flushTimer) clearTimeout(flushTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metaKey, nonce]);
@@ -124,10 +161,11 @@ export const useProviderLinks = (meta: TmdbMeta | null): ProviderLinksState => {
       loading,
       error,
       rawCount: links.length,
+      originArabic,
       reload,
       mergeLinks,
     }),
-    [links, progress, loading, error, reload, mergeLinks],
+    [links, progress, loading, error, originArabic, reload, mergeLinks],
   );
 };
 

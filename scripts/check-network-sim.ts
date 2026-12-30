@@ -178,7 +178,9 @@ const main = (): void => {
     ['embed:vidlink', true, null],
     ['youtube', true, 3],
     ['vidrock', false, 1],
-    ['embed:vidlink', false, 2],
+    // v1.0.36 — the foreign flat wave: the embed fleet runs BESIDE
+    // vidrock in wave 1 (parallel, no tiers); open hosts stay wave 3.
+    ['embed:vidlink', false, 1],
     ['open:archive', false, 3],
     ['mycima', false, null],
   ];

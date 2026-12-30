@@ -581,12 +581,12 @@ const main = async (): Promise<void> => {
   }
 
   console.log(
-    '\n--- D. THE FOREIGN BACKGROUND HARVEST (never-run wave 2 fills the sheet after the walk) ---',
+    '\n--- D. THE FOREIGN FLAT WAVE, v1.0.36 (all TMDB-keyed lanes parallel; emission is trust) ---',
   );
   {
-    // vidrock answers healthy in 30ms — faster than the hedge (disabled:
-    // hedgeMs 60s), so wave 2 never even stages. The harvest must run the
-    // embed lane LIVE after the walk returns.
+    // vidrock answers in 30ms, the embed lane in 120ms — BOTH run in the
+    // one parallel wave now (no tiers, no gate). The walk settles with
+    // both families in the snapshot; the open hosts never run.
     const outcome = await runWalk({
       meta: lucyMeta,
       providers: [
@@ -599,29 +599,29 @@ const main = async (): Promise<void> => {
     });
 
     expect(
-      'D1. the walk returned vidrock alone (playback never waits for the fleet)',
+      'D1. the walk returned BOTH families together (the flat wave, no tiers)',
       outcome.result.links.length,
-      1,
+      2,
     );
     expect(
-      'D2. THE HARVEST: the embed lane ran AFTER the walk (sheet keeps filling)',
+      'D2. the embed lane ran DURING the walk (parallel from t=0, not after)',
       executed.has('embed:rive'),
       true,
     );
     expect(
-      'D3. its row merged into the live list via onLink',
+      'D3. its row is in the live list via onLink',
       outcome.lastAll.some((l) => l.source === 'embed:rive'),
       true,
     );
     expect(
-      'D4. wave 3 (open hosts) is deliberately NOT harvested — content-blind by title',
+      'D4. wave 3 (open hosts) never ran — the flat wave answered',
       executed.has('open:archive'),
       false,
     );
     expect(
-      'D5. the returned snapshot keeps ONE link (the harvest is background-only)',
+      'D5. the returned snapshot keeps BOTH families (no background-only harvest needed)',
       outcome.result.links.length,
-      1,
+      2,
     );
     expect(
       'D6. the harvested lane settles done (no stuck counter)',
@@ -662,14 +662,13 @@ const main = async (): Promise<void> => {
   }
 
   console.log(
-    '\n--- I. THE FOREIGN EARLY SURFACE, v1.0.11 — a staged embed bucket fills the sheet while vidrock still grinds ---',
+    '\n--- I. THE FOREIGN PROGRESSIVE SURFACE (the fastest lane\'s row lands first, the flat wave) ---',
   );
   {
-    // The live shape of the «فيدروك بطيء جداً» report: vidrock’s origin
-    // takes ~15s on a cold title (The Gifted measured 2026-12-30) while
-    // the hedged embed fleet already scraped playable links. The old
-    // walk kept the sheet EMPTY until wave 1 officially ended; the
-    // first staged wave-2 link now surfaces the moment it lands.
+    // v1.0.36 retelling: vidrock’s origin takes ~15s on a cold title
+    // (measured live 2026-12-30) while the embed fleet scrapes its own
+    // lane in parallel. The walk keeps the sheet LIVE — the fastest
+    // lane's row surfaces the moment it lands, no barrier, no tier.
     let vidrockDone = false;
     let surfacedDuringWave1 = false;
     const slowVidrock = fakeProvider(
@@ -825,6 +824,46 @@ const main = async (): Promise<void> => {
   registry.setActiveProvidersForTest(null);
   registry.setGateProbeForTests(null);
   registry.setHedgeDelayForTests(4_000);
+
+  console.log(
+    '\n--- K. THE SETTLE-RETURN, v1.0.36 — the walk ends 2.5s after the last link; stragglers surface late ---',
+  );
+  {
+    // The flat wave's return law: vidrock answers fast, a slow embed lane
+    // keeps grinding — the walk RETURNS with vidrock's link (playback
+    // never waits for the slowest scraper) and the straggler's row still
+    // lands in the live sheet through the same progressive seam.
+    const outcome = await runWalk({
+      meta: lucyMeta,
+      providers: [
+        lane('vidrock', undefined, 30, () => [link('vidrock', 2160)]),
+        lane('embed:test', 'embed-server', 4_000, () => [link('embed:test', 1080)]),
+      ],
+      plan: (links) => links.find((l) => l.source === 'vidrock') ?? null,
+      settleMs: 2_000,
+    });
+
+    expect(
+      'K1. the walk returned with vidrock alone (settle fired before the slow lane)',
+      outcome.result.links.length,
+      1,
+    );
+    expect(
+      'K2. the slow lane still ran and executed',
+      executed.has('embed:test'),
+      true,
+    );
+    expect(
+      'K3. its LATE row still merged into the live sheet via onLink',
+      outcome.lastAll.some((l) => l.source === 'embed:test'),
+      true,
+    );
+    expect(
+      'K4. no wave-3 open hosts ran behind the answered flat wave',
+      executed.has('open:archive') === false,
+      true,
+    );
+  }
 
   console.log(
     `\n${failed === 0 ? 'ALL PASS' : 'FAILURES'} | ${passed} passed, ${failed} failed\n`,

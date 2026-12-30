@@ -167,11 +167,19 @@ export const strategyWaveFor = (
     }
   }
 
-  // FOREIGN content: vidrock first, then the embed fleet, then the open
-  // hosts. Nothing changed here.
+  // v1.0.36 — THE FOREIGN FLAT WAVE (the «نبسط الاستراتيجية» directive):
+  // vidrock AND the embed fleet run in ONE parallel wave — no sequential
+  // tiers, no hedges, no wave-gate probes between them. Every lane is
+  // TMDB-keyed (it cannot seat a different same-titled production), so
+  // the only thing the old tiers ever bought was latency: the walk's
+  // gate probed vidrock's links for up to ~20s before the embed lane was
+  // even allowed to start (the 74s Lucy). Emission is trust now — the
+  // resolve-time peek already verified the master, the player's own
+  // onError owns the dead-candidate walk, and the open hosts stay the
+  // wave-3 last resort for titles nothing else carries.
   if (provider.id.startsWith('open:')) return 3;
   if (provider.kind === 'embed-server' || provider.id.startsWith('embed:')) {
-    return 2;
+    return 1;
   }
   return provider.id === 'vidrock' ? 1 : null;
 };

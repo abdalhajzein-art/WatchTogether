@@ -1317,11 +1317,47 @@ export const RoomScreen = ({
       season: type === 'tv' ? season : undefined,
       episode: type === 'tv' ? episode : undefined,
     };
+    // v1.0.36 — RENDER COALESCING (the «الغرفة كلها يحدث بها ثقل» report):
+    // every progressive onLink used to re-render the whole room screen
+    // immediately. A 150ms trailing batch keeps the sheet visually live
+    // while the JS thread breathes between renders — the keyboard and
+    // chat stay responsive exactly while the player grinds its walk.
+    let pendingLinks: ExtractorLink[] | null = null;
+    let linksFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushEngineLinks = () => {
+      linksFlushTimer = null;
+      if (cancelled || !pendingLinks) return;
+      setEngineLinks(pendingLinks);
+      pendingLinks = null;
+    };
     void resolveAllLinks(meta, {
       userLang: getLanguage() === 'ar' ? 'ar' : 'en',
-      onLink: (_link, all) => {
+      onLink: (link, all) => {
         if (cancelled) return;
-        setEngineLinks(all);
+        // v1.0.36 — THE INSTANT PICK (the 74s-Lucy report; the live
+        // simulation measured the verified link landing at +0.5s while
+        // the old pipeline kept the room waiting through probe rounds
+        // and wave tiers): the FIRST resolve-verified link — a vidrock
+        // HLS master the resolve-time peek actually READ (it carries
+        // its ladder) — plays the MOMENT it lands. No probe, no walk-end
+        // wait, no tier gate. An ABR master starts at its floor on a
+        // challenged network, so «البدء بالمنخفضة» holds intrinsically;
+        // if it dies at mount, the player's onError walks the pool
+        // (cheap since the v1.0.35 no-remount failover).
+        if (
+          !resolvedRef.current &&
+          !sourceRef.current &&
+          link.type !== 'youtube' &&
+          link.source === 'vidrock' &&
+          (link.ladderMinHeight != null ||
+            (link.ladderHeights?.length ?? 0) > 0)
+        ) {
+          playEngineLink(link);
+        }
+        pendingLinks = all;
+        if (!linksFlushTimer) {
+          linksFlushTimer = setTimeout(flushEngineLinks, 150);
+        }
       },
     })
       .then((result) => {
@@ -1330,6 +1366,10 @@ export const RoomScreen = ({
         // URLs for waves 1–2, or a tiny controlled YouTube video
         // identity for wave 3 (resolved to a native HTTP stream).
         setEngineLinks(result.links);
+        if (linksFlushTimer) {
+          clearTimeout(linksFlushTimer);
+          linksFlushTimer = null;
+        }
         if (resolvedRef.current || sourceRef.current) return;
         // v1.0.3 — MANUAL-ONLY YOUTUBE: the room's auto-pick never
         // starts a YouTube identity for Arabic-fleet content (the
@@ -1341,6 +1381,17 @@ export const RoomScreen = ({
         );
         if (!candidates.length) {
           setNoSource(true);
+          return;
+        }
+        // v1.0.36 — FOREIGN: EMISSION IS TRUST. The walk's enriched
+        // origin is threaded out for exactly this decision: foreign
+        // content starts the first candidate BLIND — no probe storm
+        // (each XHR chain starved the JS thread, which is what made the
+        // whole room heavy while the player searched), and the player's
+        // own onError owns the dead-candidate walk. The Arabic fleet
+        // keeps its proven probe-gated pick (the E88 world).
+        if (result.originArabic === false) {
+          playEngineLink(candidates[0]);
           return;
         }
         // The room plays by the solo player's gate law: probe before the
@@ -1366,6 +1417,7 @@ export const RoomScreen = ({
       });
     return () => {
       cancelled = true;
+      if (linksFlushTimer) clearTimeout(linksFlushTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metaKey, lobby, noSource, source, playEngineLink]);
