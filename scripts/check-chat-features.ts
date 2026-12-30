@@ -35,6 +35,16 @@ assert.ok(
   'RoomScreen must render the reply preview bar through i18n',
 );
 assert.ok(room.includes('line.replyTo ?'), 'RoomScreen must render quoted reply inside chat bubble');
+// v1.0.34 — EVERY bubble names its sender: own rows read «أنت» (room.you),
+// everyone else their display name (the «المرسل ليس له اسم في الرسالة» report).
+assert.ok(
+  room.includes("tt('room.you') : line.from"),
+  'every chat bubble must carry its sender name (own rows read room.you)',
+);
+assert.ok(
+  read('src/i18n/index.tsx').includes("'room.you': { ar: 'أنت', en: 'You' }"),
+  'i18n must define room.you',
+);
 
 // 3. Per-message reactions
 assert.ok(protocol.includes("type: 'messageReaction'"), 'ClientMessage must support messageReaction');

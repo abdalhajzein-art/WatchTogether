@@ -451,6 +451,76 @@ const main = async (): Promise<void> => {
     expect('A3.6. the empty body emits nothing (retry)', fourth, 0);
   }
 
+  console.log(
+    '\n--- A4. THE MIRROR FAILOVER, v1.0.34 — vidrock.to carries the lane when vidrock.net is blocked ---',
+  );
+  {
+    // The live audit (2026-12-30): vidrock.to is a live twin of
+    // vidrock.net's API (same bodies, shared origin). A Cloudflare 403 /
+    // network block on .net must fail over to .to, whose links carry the
+    // .to referer (the CDN checks it), and the NEXT resolve must start
+    // at .to directly (the twin became preferred).
+    const { resetVidrockApiCacheForTests } = require('../src/providers/english/vidrock');
+    resetVidrockApiCacheForTests();
+    const calls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('/api/')) calls.push(u);
+      if (u.startsWith('https://vidrock.net/api/movie/240832')) {
+        return new Response('blocked', { status: 403 }) as unknown as Response;
+      }
+      if (u.startsWith('https://vidrock.to/api/movie/240832')) {
+        return new Response(
+          JSON.stringify({
+            Nova: {
+              url: encryptLikeVidrock('https://cdn-a.example/nova.m3u8'),
+              language: 'English',
+              flag: 'us',
+            },
+          }),
+        ) as unknown as Response;
+      }
+      if (u.startsWith('https://cdn-a.example/nova.m3u8')) {
+        return new Response(MASTER_808) as unknown as Response;
+      }
+      return new Response('not found', { status: 404 }) as unknown as Response;
+    }) as typeof fetch;
+
+    let first = 0;
+    let firstReferer = '';
+    await vidrockProvider.resolveTmdb(lucyMeta, (l) => {
+      first += 1;
+      if (!firstReferer) firstReferer = String(l.referer ?? '');
+    });
+    // Second resolve: must go straight at the twin (preferred), and the
+    // cached body must mean NO api wire hit at all.
+    calls.length = 0;
+    let second = 0;
+    await vidrockProvider.resolveTmdb(lucyMeta, () => {
+      second += 1;
+    });
+    globalThis.fetch = origFetch;
+    resetVidrockApiCacheForTests();
+
+    expect(
+      'A4.1. the 403 on .net failed over to .to and emitted its row',
+      first,
+      1,
+    );
+    expect(
+      'A4.2. the emitted row carries the .to referer (the CDN checks it)',
+      firstReferer,
+      'https://vidrock.to',
+    );
+    expect(
+      'A4.3. the second resolve served the cache — zero api wire calls',
+      calls.filter((c) => c.includes('/api/')).length,
+      0,
+    );
+    expect('A4.4. the cached row still emits', second, 1);
+  }
+
   console.log('\n--- B. THE URL HINT — standard rungs only, query stripped ---');
   {
     expect(

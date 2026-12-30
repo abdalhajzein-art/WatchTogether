@@ -1595,11 +1595,20 @@ export const RoomScreen = ({
                 minWidth: 68,
               }}
             >
-              {!mine && (
-                <Text size="2xs" bold className="mb-0.5 text-muted-foreground">
-                  {line.from}
-                </Text>
-              )}
+              {/* v1.0.34 — EVERY bubble carries its sender (the «المرسل
+                  ليس له اسم في الرسالة» report): own rows used to render
+                  nameless, so every bubble in a solo session was anonymous.
+                  Own rows now read «أنت» in the sender color; everyone
+                  else keeps their display name as before. */}
+              <Text
+                size="2xs"
+                bold
+                className={`mb-0.5 ${
+                  mine ? 'text-primary/80' : 'text-muted-foreground'
+                }`}
+              >
+                {mine ? tt('room.you') : line.from}
+              </Text>
               {line.replyTo ? (
                 <Box className="my-1 rounded-lg border-r-2 border-primary/70 bg-black/30 px-2 py-1">
                   <Text size="2xs" bold className="text-primary">
@@ -1861,12 +1870,25 @@ export const RoomScreen = ({
   const chatLiftInset = composerBottomInset;
   const chatPadStyle = useAnimatedStyle(() => {
     const rawLift = Platform.OS === 'android' ? kbHeight.value : 0;
-    const flushLift = Math.max(0, rawLift - chatLiftInset * kbProgress.value);
+    // v1.0.34 — THE FLUSH LAW (the «المسافة بين الكيبورد وصندوق الكتابة»
+    // report). The clip wrapper (chatClipStyle) already lifts the whole
+    // chat zone by the (headerLift + contentBarHeight) strip it reclaims
+    // from the fading upper block — the pad used to lift by the FULL
+    // keyboard height ON TOP of it, so the composer floated above the
+    // keyboard's top edge by exactly that reclaimed strip (the black
+    // band in the field report). The pad now subtracts BOTH the
+    // composer's own bottom inset and the reclaimed strip, so the sum
+    // of the two transforms is exactly the keyboard height and the
+    // input row lands flush on the keyboard's top edge:
+    //   input bottom = screenBottom − paddingBottom(inset) − [kb − (inset+strip)] − strip = kbTop.
+    const strip =
+      (chatLiftInset + headerLift + contentBarHeight) * kbProgress.value;
+    const flushLift = Math.max(0, rawLift - strip);
     return {
       flex: 1,
       transform: [{ translateY: -flushLift }],
     };
-  }, [chatLiftInset]);
+  }, [chatLiftInset, headerLift, contentBarHeight]);
   const chatClipStyle = useAnimatedStyle(() => ({
     flex: 1,
     overflow: 'hidden',
@@ -2817,19 +2839,24 @@ export const RoomScreen = ({
         </Reanimated.View>
         )}
         </Reanimated.View>
-        {keyboardOverlayActive && (
-          // Display-only mini-player while typing: the video keeps playing
-          // behind this transparent catcher, and tapping anywhere on the
-          // visible block — the natural "close the keyboard" gesture —
-          // dismisses the keyboard and eases the header back down, instead
-          // of firing player controls or the content picker mid-typing.
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => {
-              if (!isGlobalPipActive()) Keyboard.dismiss();
-            }}
-          />
-        )}
+        {/* Display-only mini-player while typing: the video keeps playing
+            behind this transparent catcher, and tapping anywhere on the
+            visible block — the natural "close the keyboard" gesture —
+            dismisses the keyboard and eases the header back down, instead
+            of firing player controls or the content picker mid-typing.
+            v1.0.34 — ALWAYS MOUNTED (the «رمشة في الشاشة» report): this
+            catcher used to MOUNT mid-transition, the instant the JS
+            keyboardHeight state landed — one full-screen view popping in
+            over the frame-synced animation read as a blink. It now
+            exists permanently and only its pointer events flip, so the
+            transition itself mounts nothing. */}
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          pointerEvents={keyboardOverlayActive ? 'auto' : 'none'}
+          onPress={() => {
+            if (!isGlobalPipActive()) Keyboard.dismiss();
+          }}
+        />
       </Reanimated.View>
 
         {/* ----------------------------- chat ------------------------------ */}

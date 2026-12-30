@@ -632,6 +632,7 @@ const STRINGS = {
   'rooms.err.create': { ar: 'تعذر إنشاء الغرفة.', en: 'Could not create the room.' },
 
   // ---------------------------------------------------------- inside a room
+  'room.you': { ar: 'أنت', en: 'You' },
   'room.online1': { ar: 'متصل واحد', en: '1 online' },
   'room.online2': { ar: 'متصلان', en: '2 online' },
   'room.onlineN': { ar: '{n} متصلين', en: '{n} online' },

@@ -31,6 +31,25 @@ assert.ok(
     room.includes('kbProgress.value'),
   'RoomScreen must ease the keyboard lift and the chat pad in one animated motion',
 );
+// v1.0.34 — THE FLUSH LAW: the pad must subtract BOTH the composer inset
+// and the strip the clip wrapper already reclaims, or the composer floats
+// above the keyboard by exactly that strip (the «المسافة بين الكيبورد
+// وصندوق الكتابة» report).
+assert.ok(
+  room.includes(
+    '(chatLiftInset + headerLift + contentBarHeight) * kbProgress.value',
+  ),
+  'the chat pad must subtract the reclaimed strip so the composer lands flush on the keyboard',
+);
+// v1.0.34 — the keyboard tap-catcher is ALWAYS MOUNTED (pointer events
+// flip only): mounting it mid-transition read as a screen blink.
+assert.ok(
+  room.includes(
+    "pointerEvents={keyboardOverlayActive ? 'auto' : 'none'}",
+  ) &&
+    !room.includes('{keyboardOverlayActive && (\n          // Display-only'),
+  'the keyboard tap-catcher must never mount mid-animation (blink)',
+);
 // 2. FLUTTER GUARD: a zero-height IME event while a chat input holds focus
 //    is HELD (never applied to the visuals) and its commit waits out a
 //    short window — the video-surface insets flutter re-shows inside it
