@@ -93,3 +93,39 @@ const yt = read('src/providers/arabic/youtubeNative.ts');
 assert.ok(yt.includes("'Accept-Language': 'ar,en;q=0.7'"), 'youtubeNative proxy lanes must prefer Arabic');
 
 console.log('checks: ALL ASSERTIONS PASSED');
+
+// ── v1.0.35 — NO-REMOUNT FAILOVER ──────────────────────────────────────
+// The «التطبيق ثقيل + يحاول كثيراً» report: every failover candidate used
+// to remount the WHOLE PlayerCore (surface teardown, buffer loss, drawer
+// rebuild, subtitle loss). Direct-link swaps now ride the source prop —
+// only the inner <Video> remounts; identities and content switches keep
+// the full remount; the same-link replay rides reconnectNonce.
+const rs2 = read('src/screens/RoomScreen.tsx');
+assert.ok(
+  rs2.includes("playerSourceIsIdentity\n                  ? `${activeLinkId ?? 'auto'}-${playerSourceUri}`\n                  : 'direct'"),
+  'RoomScreen: direct-link failovers must NOT remount PlayerCore',
+);
+const ps = read('src/screens/PlayerScreen.tsx');
+assert.ok(
+  ps.includes("isYoutubeIdentityUri(source.uri)\n            ? `${activeLinkId ?? 'auto'}`\n            : 'direct'"),
+  'PlayerScreen: direct-link swaps must NOT remount PlayerCore',
+);
+assert.ok(
+  ps.includes('reconnectNonce={replayNonce}'),
+  'PlayerScreen: the same-link replay must rebuild the native player via reconnectNonce',
+);
+const pc2 = read('src/components/player/PlayerCore.tsx');
+assert.ok(
+  pc2.includes('reconnectNonce = 0'),
+  'PlayerCore: reconnectNonce prop must default safely',
+);
+assert.ok(
+  pc2.includes('didResumeRef.current = false;\n  }, [playbackUri]);'),
+  'PlayerCore: a swapped source must re-arm the resume seek',
+);
+assert.ok(
+  pc2.includes('${reconnectNonce ? `#c${reconnectNonce}` : \'\'}'),
+  'PlayerCore: reconnectNonce must ride the inner <Video> key',
+);
+
+console.log('checks: ALL ASSERTIONS PASSED');

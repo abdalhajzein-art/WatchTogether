@@ -173,6 +173,15 @@ interface PlayerCoreProps {
   imdbId?: string | null;
   resumeFrom?: number;
   /**
+   * v1.0.35 — NO-REMOUNT FAILOVER. Bumping this nonce forces the inner
+   * `<Video>` to remount (a fresh native player + fresh connections) on
+   * the SAME uri — the same-link reconnect case that used to require a
+   * full PlayerCore remount from the caller. Changing the `source`
+   * prop itself swaps the inner `<Video>` via its own uri key; the
+   * player UI, drawer state and subtitle selection all survive.
+   */
+  reconnectNonce?: number;
+  /**
    * Back/exit handler. Standalone fullscreen players always show the back
    * arrow; embedded (compact) players hide it when omitted (the host screen
    * has its own exit affordances).
@@ -341,6 +350,7 @@ export const PlayerCore = ({
   episode,
   imdbId,
   resumeFrom,
+  reconnectNonce = 0,
   onBack,
   onLeaveParty,
   onPipDismissalExit,
@@ -589,6 +599,16 @@ export const PlayerCore = ({
     : isYoutubeIdentity
       ? nativeYoutubeStream?.url ?? null
       : masterUri;
+  // v1.0.35 — NO-REMOUNT FAILOVER: the caller now swaps the `source` prop
+  // for a failover candidate WITHOUT remounting this component (the inner
+  // <Video> remounts on its own uri key — a fresh player, fresh
+  // connections). The resume flag must reset with the new source so the
+  // swapped link still seeks to the playhead the failover walk handed
+  // over; without this, the second and later candidates would restart
+  // from 0 (didResumeRef stayed true from candidate #1).
+  useEffect(() => {
+    didResumeRef.current = false;
+  }, [playbackUri]);
   const isHls =
     !!playbackUri &&
     (nativeYoutubeStream?.type === 'hls' ||
@@ -3488,9 +3508,12 @@ export const PlayerCore = ({
           // v4.6.2 — the live quality revert bumps `liveSourceNonce` on
           // the SAME feed (same URL, fresh player rejoined at the live
           // edge) — see the pin-grace branch of the live funnel.
+          // v1.0.35 — `reconnectNonce` is the caller's same-link
+          // reconnect (the failover replay): the player UI above stays
+          // mounted and only this native instance is rebuilt.
           key={`${playbackUri ?? 'native-source'}${
             liveSourceNonce ? `#r${liveSourceNonce}` : ''
-          }`}
+          }${reconnectNonce ? `#c${reconnectNonce}` : ''}`}
           ref={videoRef}
           source={initialSource}
           // Sizing: FILL THE PARENT, never JS-measured pixels. A measured

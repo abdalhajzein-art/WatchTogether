@@ -101,3 +101,21 @@ assert.ok(
 // same way v1018's did before it. Format check instead (semver, length>=5).
 assert.ok(/^\d+\.\d+\.\d+$/.test(read('version.txt').trim()));
 console.log('checks: ALL 6 CHECKS PASSED');
+
+// ── v1.0.35 — THE KEYBOARD SNAP GUARD + ANIMATED DISMISS ───────────────
+// The «ومضة عند فتح الكيبورد» report: IMEs without WindowInsetsAnimation
+// support deliver the whole open/close as ONE event — the layout used to
+// land as a one-frame hard cut (open) and an instant full teardown with
+// both layouts composited (close, the double-exposure flash).
+assert.ok(
+  room.includes('const applyKbFrame = (height: number, progress: number) => {'),
+  'RoomScreen: keyboard frames must pass through the snap guard',
+);
+assert.ok(
+  room.includes('withTiming(progress, { duration: 200 })'),
+  'RoomScreen: a snapped keyboard event must be eased, not cut',
+);
+assert.ok(
+  room.includes('kbProgress.value = withTiming(0, { duration: 200 });'),
+  'RoomScreen: the held dismiss must ANIMATE down (no instant teardown)',
+);

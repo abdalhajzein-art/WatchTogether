@@ -1316,14 +1316,24 @@ export const PlayerScreen = ({
     return (
       <>
       <PlayerCore
-        // The active link id is part of the key so a quality/source switch
-        // (manual or automatic failover) always mounts a fresh `<Video>`
-        // against the newly-resolved source.
-        // v3.8.2 — the replay nonce rides the key: a same-link reconnect
-        // (the failover law) must genuinely REMOUNT the player (fresh
-        // ExoPlayer = fresh TCP connections) even though activeLinkId is
-        // unchanged.
-        key={`${type === 'tv' ? `${season}-${episode}` : 'movie'}-${activeLinkId ?? 'auto'}-${replayNonce}`}
+        // v1.0.35 — NO-REMOUNT FAILOVER (the «التطبيق ثقيل + يحاول كثيراً»
+        // report): a DIRECT-link source switch (manual quality pick or the
+        // automatic failover walk) no longer remounts the whole player —
+        // PlayerCore swaps the inner <Video> on its own uri key (a fresh
+        // native player + fresh connections) and keeps its UI, drawer state
+        // and subtitle selection alive. Identity sources (YouTube uploads)
+        // still remount through the key; a content switch always remounts.
+        // The replay nonce now rides `reconnectNonce` — a same-link
+        // reconnect still rebuilds the native player (the v3.8.2 law)
+        // without tearing the UI down.
+        key={`${type === 'tv' ? `${season}-${episode}` : 'movie'}-${
+          typeof source === 'object' &&
+          typeof source.uri === 'string' &&
+          isYoutubeIdentityUri(source.uri)
+            ? `${activeLinkId ?? 'auto'}`
+            : 'direct'
+        }`}
+        reconnectNonce={replayNonce}
         source={source}
         title={title}
         subtitle={subtitle}

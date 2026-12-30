@@ -32,6 +32,7 @@ import Reanimated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { useKeyboardHandler } from 'react-native-keyboard-controller';
 import { NavigationBar } from 'expo-navigation-bar';
@@ -611,6 +612,15 @@ export const RoomScreen = ({
   // and PlayerCore remounts fresh.
   const [retryNonce, setRetryNonce] = useState(0);
   const contentKey = content ? roomContentKey(content) : 'lobby';
+  // v1.0.35 — the failover remount key reads these (see the player mount):
+  // direct media links swap INSIDE PlayerCore; identity sources remount.
+  const playerSourceUri =
+    source && typeof source === 'object' && typeof source.uri === 'string'
+      ? source.uri
+      : '';
+  const playerSourceIsIdentity =
+    isYoutubeIdentityUri(playerSourceUri) ||
+    isLiveIdentityUri(playerSourceUri);
   useEffect(() => {
     if (!content) return;
     void applyContent(content);
@@ -1737,10 +1747,14 @@ export const RoomScreen = ({
     }
   }, []);
   // The hold expired with no re-show: this was a real dismiss — settle.
+  // v1.0.35 — ANIMATED DOWN, never snapped: zeroing the shared values in
+  // one frame tore the whole layout down instantly (the close-side
+  // double-exposure flash the field recording caught — both layouts
+  // composited for a frame). The dismiss now eases out over 200ms.
   const commitHeldKeyboardHide = useCallback(() => {
     cancelKeyboardHideHold();
-    kbHeight.value = 0;
-    kbProgress.value = 0;
+    kbProgress.value = withTiming(0, { duration: 200 });
+    kbHeight.value = withTiming(0, { duration: 200 });
     syncKeyboardHeight(0);
   }, [cancelKeyboardHideHold, syncKeyboardHeight]);
   const scheduleKeyboardHideHold = useCallback(() => {
@@ -1756,6 +1770,23 @@ export const RoomScreen = ({
     },
     [cancelKeyboardHideHold],
   );
+  // v1.0.35 — THE SNAP GUARD (the «ومضة عند فتح الكيبورد» report): IMEs
+  // that don't drive WindowInsetsAnimationCompat (several OEM and third-
+  // party Arabic keyboards) deliver the whole open/close as ONE progress
+  // event — the frame-synced styles then landed as a one-frame hard cut
+  // (open) or an instant teardown (close, the double-exposure flash). A
+  // single event whose progress jumps more than a third of the range is
+  // eased by OUR timing instead; small deltas keep the native 1:1 sync.
+  const applyKbFrame = (height: number, progress: number) => {
+    'worklet';
+    if (Math.abs(progress - kbProgress.value) > 0.35) {
+      kbProgress.value = withTiming(progress, { duration: 200 });
+      kbHeight.value = withTiming(height, { duration: 200 });
+    } else {
+      kbProgress.value = progress;
+      kbHeight.value = height;
+    }
+  };
   useKeyboardHandler(
     {
       onStart: (e) => {
@@ -1763,22 +1794,19 @@ export const RoomScreen = ({
         // A zero while a chat input holds focus is the surface-attach
         // flutter — HOLD the last real metrics, never fall for it.
         if (e.height > 0 || !kbFocused.value) {
-          kbHeight.value = e.height;
-          kbProgress.value = e.progress;
+          applyKbFrame(e.height, e.progress);
         }
       },
       onMove: (e) => {
         'worklet';
         if (e.height > 0 || !kbFocused.value) {
-          kbHeight.value = e.height;
-          kbProgress.value = e.progress;
+          applyKbFrame(e.height, e.progress);
         }
       },
       onEnd: (e) => {
         'worklet';
         if (e.height > 0 || !kbFocused.value) {
-          kbHeight.value = e.height;
-          kbProgress.value = e.progress;
+          applyKbFrame(e.height, e.progress);
         }
         if (e.height > 0) {
           runOnJS(syncKeyboardHeight)(e.height);
@@ -2606,13 +2634,22 @@ export const RoomScreen = ({
         >
           {source && item ? (
             <MemoPlayerCore
-              // PlayerCore freezes its media source at mount (native sidecar
-              // swaps go through setSource). A room source switch — including
-              // adopting the host's YouTube videoId — MUST remount it.
-              key={`${contentKey}-${activeLinkId ?? 'auto'}-${
-                typeof source === 'object' && typeof source.uri === 'string'
-                  ? source.uri
-                  : ''
+              // v1.0.35 — NO-REMOUNT FAILOVER (the «التطبيق ثقيل + يحاول
+              // كثيراً» report): every failover candidate used to remount
+              // the WHOLE player — surface teardown, buffer loss, drawer
+              // rebuild, subtitle loss — one full native churn per dead
+              // candidate, exactly while the walk was grinding through
+              // them. PlayerCore accepts a new `source` prop natively
+              // (the inner <Video> remounts on its own uri key: fresh
+              // connection), so a DIRECT-link swap keeps this component
+              // alive. Identity sources (the host's YouTube videoId
+              // adoption / live channels) still remount — their resolve
+              // funnel owns mount-scoped state — and a content switch
+              // always remounts.
+              key={`${contentKey}-${
+                playerSourceIsIdentity
+                  ? `${activeLinkId ?? 'auto'}-${playerSourceUri}`
+                  : 'direct'
               }`}
               source={source}
               title={displayTitle || getTitle(item)}
